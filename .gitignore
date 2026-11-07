@@ -3,3 +3,10 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+
+# Frontend
+frontend/node_modules/
+frontend/.env.local
+
+# Vite build output, served by FastAPI in production
+app/static/

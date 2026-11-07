@@ -1,9 +1,12 @@
 import logging
+from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from app.api.router import router
+from app.core.config import settings
 
 logging.basicConfig(
     level=logging.INFO,
@@ -16,6 +19,18 @@ app = FastAPI(
     version="0.2.0",
 )
 
+# The React dev server runs on a different origin (http://localhost:5173), so
+# the browser needs CORS permission for direct API calls. In development Vite
+# also proxies /api to this server; in production FastAPI serves the built
+# frontend itself, which makes every request same-origin.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 # API routes first...
 app.include_router(router, prefix="/api/v1")
 
@@ -25,7 +40,9 @@ def health_check() -> dict[str, str]:
     return {"status": "ok"}
 
 
-# ...then the static frontend.
+# ...then the built React frontend (frontend/ -> app/static/).
 # Order matters: app.mount("/", ...) catches EVERY path, so mounting it
 # before the API routes would hide them. Keep the catch-all mount last.
-app.mount("/", StaticFiles(directory="app/static", html=True), name="static")
+STATIC_DIR = Path(__file__).resolve().parent / "app" / "static"
+STATIC_DIR.mkdir(parents=True, exist_ok=True)
+app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")

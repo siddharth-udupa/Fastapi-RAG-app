@@ -34,6 +34,16 @@ class Settings(BaseSettings):
     # Low temperature = more factual / less creative. Good default for RAG.
     LLM_TEMPERATURE: float = 0.2
 
+    # --- CORS (frontend origins allowed to call the API directly) -------
+    # Comma-separated list. The Vite dev server defaults to port 5173.
+    # Add your deployed frontend origin here if it is not served by FastAPI.
+    CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
+
+    @property
+    def cors_origins(self) -> list[str]:
+        """Turn the comma-separated setting into the list FastAPI expects."""
+        return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
+
     model_config = SettingsConfigDict(
         env_file=".env",
         extra="ignore",
