@@ -29,10 +29,38 @@ class Settings(BaseSettings):
     # gemini-embedding-2 returns 3072-dimensional vectors.
     EMBEDDING_MODEL: str = "gemini-embedding-2"
     EMBEDDING_DIMENSIONS: int = 3072
-    LLM_MODEL: str = "gemini-3.8-flash"
+    LLM_MODEL: str = "gemini-3.6-flash"
 
     # Low temperature = more factual / less creative. Good default for RAG.
     LLM_TEMPERATURE: float = 0.2
+
+    # --- LLM reliability --------------------------------------------------
+    # Gemini models come and go, and a single model can be overloaded (503)
+    # or out of quota (429) while the others still work. The pipeline tries
+    # LLM_MODEL first and then walks down this list until one answers.
+    # Keep a few models in the list: quota is counted per model, so a
+    # broader chain means a higher chance that one of them can serve.
+    LLM_FALLBACK_MODELS: str = (
+        "gemini-3.5-flash,gemini-3-flash-preview,gemini-3.5-flash-lite"
+    )
+
+    # How many times ONE model is tried after a transient failure
+    # (429/5xx/timeout) before the pipeline moves to the next model.
+    LLM_MAX_ATTEMPTS: int = 2
+
+    # Backoff between those attempts, in seconds.
+    LLM_RETRY_INITIAL_DELAY: float = 1.0
+    LLM_RETRY_MAX_DELAY: float = 4.0
+
+    # Hard limit for one HTTP attempt to the Gemini API, in seconds. Without
+    # it a model that accepts the connection but never answers would block
+    # the request forever.
+    LLM_REQUEST_TIMEOUT: int = 45
+
+    # How long the pipeline is willing to spend on ONE model (all of its
+    # attempts together) before moving on to the next one. This is what
+    # keeps a slow or broken model from eating the whole request.
+    LLM_MODEL_BUDGET: int = 45
 
     # --- CORS (frontend origins allowed to call the API directly) -------
     # Comma-separated list. The Vite dev server defaults to port 5173.
@@ -43,6 +71,19 @@ class Settings(BaseSettings):
     def cors_origins(self) -> list[str]:
         """Turn the comma-separated setting into the list FastAPI expects."""
         return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
+
+    @property
+    def llm_model_chain(self) -> list[str]:
+        """
+        The models to try, in order: the primary one first, then the
+        fallbacks. Duplicates are removed so a model is never called twice.
+        """
+        chain = [self.LLM_MODEL]
+        for model in self.LLM_FALLBACK_MODELS.split(","):
+            name = model.strip()
+            if name and name not in chain:
+                chain.append(name)
+        return chain
 
     model_config = SettingsConfigDict(
         env_file=".env",

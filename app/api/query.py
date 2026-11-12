@@ -9,10 +9,19 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.db import get_db
 from app.schemas.query import QueryRequest, QueryResponse, SourceChunk
+from app.services.generation import LLMUnavailableError
 from app.services.rag import RagContext, RagPipeline
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+# Shown to the user when every model in the chain failed. The raw upstream
+# error is logged, not returned: it is either useless ("high demand") or
+# confusing ("model not found") for the person asking the question.
+LLM_UNAVAILABLE_MESSAGE = (
+    "The language model is temporarily unavailable and could not answer. "
+    "Please try again in a moment."
+)
 
 # One pipeline for the whole app. The retriever is stateless, so sharing
 # this object across requests is safe.
@@ -67,9 +76,26 @@ def _stream_events(rag: RagPipeline, context: RagContext) -> Iterator[str]:
         },
     )
 
+    # The model that ends up answering is not necessarily LLM_MODEL: if the
+    # primary one is overloaded the pipeline falls back to the next model in
+    # the chain, and we want to report the model that really produced the
+    # answer.
+    used_model = settings.LLM_MODEL
+
+    def remember_model(name: str) -> None:
+        nonlocal used_model
+        used_model = name
+
     try:
-        for token in rag.stream(context):
+        for token in rag.stream(context, on_model=remember_model):
             yield _sse("token", {"text": token})
+    except LLMUnavailableError as exc:
+        # Every model in the chain failed. Headers are already sent, so we
+        # cannot change the HTTP status code; the `error` event lets the
+        # client show a useful message instead.
+        logger.error("All LLM models failed: %s", exc)
+        yield _sse("error", {"message": LLM_UNAVAILABLE_MESSAGE})
+        return
     except Exception:
         # Headers are already sent, so we cannot change the HTTP status code.
         # An `error` event lets the client show a useful message instead.
@@ -77,7 +103,7 @@ def _stream_events(rag: RagPipeline, context: RagContext) -> Iterator[str]:
         yield _sse("error", {"message": "The language model request failed."})
         return
 
-    yield _sse("done", {"model": settings.LLM_MODEL})
+    yield _sse("done", {"model": used_model})
 
 
 def _prepare_context(
@@ -123,6 +149,12 @@ def query_documents(
 
     try:
         result = rag.answer(context)
+    except LLMUnavailableError as exc:
+        logger.error("All LLM models failed: %s", exc)
+        raise HTTPException(
+            status_code=502,
+            detail=LLM_UNAVAILABLE_MESSAGE,
+        ) from exc
     except Exception as exc:
         logger.exception("LLM generation failed")
         raise HTTPException(
@@ -134,7 +166,7 @@ def query_documents(
         answer=result.answer,
         sources=[SourceChunk.from_retrieved(c) for c in result.context.chunks],
         used_context=result.context.has_context,
-        model=settings.LLM_MODEL,
+        model=result.model,
     )
 
 

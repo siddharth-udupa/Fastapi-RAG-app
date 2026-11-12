@@ -142,7 +142,7 @@ event: token
 data: {"text": "The document says ..."}
 
 event: done
-data: {"model": "gemini-3.8-flash"}
+data: {"model": "gemini-3.6-flash"}
 ```
 
 If the LLM fails after the stream has started, an `error` event is sent
@@ -287,6 +287,21 @@ stays free. Using `async def` with blocking clients would stall every request.
 
 **One shared Gemini client.** `app/core/llm.py` caches the client with
 `lru_cache`. Creating a new client per request wastes connection setup.
+
+**The LLM call survives a dead model.** A Gemini model can be overloaded
+(`503`), out of quota (`429`) or withdrawn (`404`) while the others still
+work, and the SDK does **not** retry by default — one transient `503` used
+to kill the whole request and the user got no answer at all. The pipeline
+now:
+
+1. retries the same model a couple of times (`LLM_MAX_ATTEMPTS`),
+2. gives up on a model once `LLM_MODEL_BUDGET` seconds are spent on it,
+3. moves on to the next model in `settings.llm_model_chain`
+   (`LLM_MODEL` + `LLM_FALLBACK_MODELS`),
+4. and only fails the request when no model in the chain can answer.
+
+`LLM_REQUEST_TIMEOUT` bounds a single HTTP attempt, so a model that accepts
+the connection but never answers cannot block the request forever.
 
 **No context is not an error.** `retrieve_chunks()` returns `[]` for an empty
 database. `RagPipeline` passes that to the LLM with a no-context system prompt.

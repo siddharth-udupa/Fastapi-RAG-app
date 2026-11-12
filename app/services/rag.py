@@ -1,4 +1,4 @@
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -48,6 +48,7 @@ class RagAnswer:
 
     answer: str
     context: RagContext
+    model: str
 
 
 class RagPipeline:
@@ -105,9 +106,17 @@ class RagPipeline:
 
     def answer(self, context: RagContext) -> RagAnswer:
         """Stage 2: context -> prompt -> full LLM answer."""
-        text = generate_answer(context.question, context.chunks)
-        return RagAnswer(answer=text, context=context)
+        generated = generate_answer(context.question, context.chunks)
+        return RagAnswer(
+            answer=generated.text,
+            context=context,
+            model=generated.model,
+        )
 
-    def stream(self, context: RagContext) -> Iterator[str]:
+    def stream(
+        self,
+        context: RagContext,
+        on_model: Callable[[str], None] | None = None,
+    ) -> Iterator[str]:
         """Stage 2 (streaming): context -> prompt -> tokens."""
-        return stream_answer(context.question, context.chunks)
+        return stream_answer(context.question, context.chunks, on_model=on_model)
