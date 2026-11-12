@@ -1,7 +1,9 @@
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker, DeclarativeBase
-from app.core.config import settings
+from collections.abc import Iterator
 
+from sqlalchemy import create_engine
+from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+
+from app.core.config import settings
 
 # 1. Configure database connections
 engine = create_engine(
@@ -26,7 +28,7 @@ SessionLocal = sessionmaker(
 
 
 # 4. Provide one session per dependency lifecycle
-def get_db():
+def get_db() -> Iterator[Session]:
     db = SessionLocal()
 
     try:

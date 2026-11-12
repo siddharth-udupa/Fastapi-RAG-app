@@ -21,8 +21,8 @@ def get_llm_client() -> genai.Client:
     - `lru_cache(maxsize=1)` means: call this function as often as you like,
       but the body only runs once. Every later call returns the same object.
 
-    Both embeddings (`services/embedding.py`) and chat completions
-    (`services/generation.py`) use this same client.
+    Both embeddings (`app/llm/embeddings.py`) and chat completions
+    (`app/llm/chat.py`) use this same client.
 
     Why the retry options?
     The SDK does NOT retry by default: without `retry_options` a single
@@ -31,8 +31,8 @@ def get_llm_client() -> genai.Client:
     transient overload is retried a few times with exponential backoff.
 
     The chat completions override these options per request (see
-    `services/generation.py`) because they need to try several models in
-    turn; the settings here are what the embedding calls use.
+    `app/llm/chat.py`) because they need to try several models in turn; the
+    settings here are what the embedding calls use.
 
     Why the timeout?
     Some models accept the connection and then never answer. Without a

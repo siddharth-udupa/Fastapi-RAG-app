@@ -1,12 +1,12 @@
 from google.genai import types
 
 from app.core.config import settings
-from app.core.llm import get_llm_client
+from app.llm.client import get_llm_client
 
 
 def _embed(texts: list[str], task_type: str) -> list[list[float]]:
     """
-    Small private helper: send texts to the embedding model, get vectors back.
+    Send texts to the embedding model and get vectors back.
 
     `task_type` tells Gemini what the vector will be used for:
     - RETRIEVAL_DOCUMENT -> text that will be stored and searched later

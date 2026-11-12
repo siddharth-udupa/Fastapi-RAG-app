@@ -9,4 +9,4 @@ frontend/node_modules/
 frontend/.env.local
 
 # Vite build output, served by FastAPI in production
-app/static/
+frontend/dist/

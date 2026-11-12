@@ -1,3 +1,7 @@
+# Full pinned dependency lock (direct + transitive library code).
+# Edit requirements.in for direct dependencies, then regenerate this file:
+#   pip install -r requirements.in && pip freeze > requirements.txt
+
 alembic==1.20.0
 annotated-doc==0.0.5
 annotated-types==0.8.0

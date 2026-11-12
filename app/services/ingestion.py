@@ -4,9 +4,9 @@ from typing import TypedDict
 from pypdf import PdfReader
 from sqlalchemy.orm import Session
 
+from app.llm.embeddings import embed_documents
 from app.models.document import Document, DocumentChunk
 from app.services.chunking import chunk_text
-from app.services.embedding import embed_documents
 
 
 class IngestionResult(TypedDict):

@@ -14,7 +14,9 @@ export default defineConfig({
   },
   build: {
     // FastAPI serves this directory in production (see main.py).
-    outDir: '../app/static',
+    // Keeping the build output next to the frontend source means the
+    // backend package contains only Python code.
+    outDir: 'dist',
     emptyOutDir: true,
   },
 })

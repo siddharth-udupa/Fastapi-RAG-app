@@ -5,7 +5,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.services.embedding import embed_query
+from app.llm.embeddings import embed_query
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +28,7 @@ class RetrievedChunk:
 
 
 def retrieve_chunks(
+    *,
     question: str,
     db: Session,
     top_k: int = settings.TOP_K,

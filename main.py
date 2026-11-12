@@ -40,9 +40,9 @@ def health_check() -> dict[str, str]:
     return {"status": "ok"}
 
 
-# ...then the built React frontend (frontend/ -> app/static/).
+# ...then the built React frontend (frontend/ -> frontend/dist/).
 # Order matters: app.mount("/", ...) catches EVERY path, so mounting it
 # before the API routes would hide them. Keep the catch-all mount last.
-STATIC_DIR = Path(__file__).resolve().parent / "app" / "static"
+STATIC_DIR = Path(__file__).resolve().parent / "frontend" / "dist"
 STATIC_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
