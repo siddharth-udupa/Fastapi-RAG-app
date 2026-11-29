@@ -47,9 +47,16 @@ def build_context_text(chunks: list[RetrievedChunk]) -> str:
 
     blocks = []
     for number, chunk in enumerate(chunks, start=1):
+        # Show where in the file this chunk came from, when the parser knew it.
+        location = ""
+        for key in ("page", "slide", "sheet"):
+            if key in chunk.metadata:
+                location = f", {key}: {chunk.metadata[key]}"
+                break
+
         blocks.append(
             f"[Source {number}] "
-            f"(file: {chunk.filename}, chunk {chunk.chunk_index}, "
+            f"(file: {chunk.filename}, chunk {chunk.chunk_index}{location}, "
             f"similarity: {chunk.similarity:.3f})\n"
             f"{chunk.content}"
         )

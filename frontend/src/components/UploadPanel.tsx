@@ -65,14 +65,16 @@ export default function UploadPanel() {
         htmlFor="fileInput"
         className="flex-1 basis-[140px] cursor-pointer rounded-[10px] border border-dashed border-slate-300 bg-gray-50 px-3 py-2 text-left text-sm text-gray-500 transition hover:border-blue-600 hover:bg-blue-50 hover:text-blue-600 focus-within:border-blue-600 focus-within:bg-blue-50 focus-within:text-blue-600 md:block md:px-3.5 md:py-[18px] md:text-center"
       >
-        <strong className="inline font-semibold md:block">Choose a PDF</strong>{' '}
-        <span className="text-xs max-[420px]:hidden">PDF files only</span>
+        <strong className="inline font-semibold md:block">Choose a file</strong>{' '}
+        <span className="text-xs max-[420px]:hidden">
+          PDF, Word, PowerPoint, Excel, text, Markdown or HTML
+        </span>
       </label>
       <input
         ref={inputRef}
         id="fileInput"
         type="file"
-        accept=".pdf"
+        accept=".pdf,.docx,.pptx,.xlsx,.txt,.md,.markdown,.csv,.tsv,.json,.yaml,.yml,.xml,.log,.html,.htm"
         className="hidden"
         onChange={handleFileChange}
       />

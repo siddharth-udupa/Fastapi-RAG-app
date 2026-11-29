@@ -1,5 +1,6 @@
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -25,6 +26,7 @@ class RetrievedChunk:
     content: str
     chunk_index: int
     similarity: float
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 def retrieve_chunks(
@@ -64,6 +66,7 @@ def retrieve_chunks(
                 d.filename      AS filename,
                 c.content       AS content,
                 c.chunk_index   AS chunk_index,
+                c.metadata      AS metadata,
                 1 - (c.embedding <=> CAST(:query_vector AS vector)) AS similarity
             FROM document_chunks AS c
             JOIN documents AS d ON d.id = c.document_id
@@ -94,6 +97,7 @@ def retrieve_chunks(
             filename=row.filename,
             content=row.content,
             chunk_index=row.chunk_index,
+            metadata=dict(row.metadata or {}),
             similarity=float(row.similarity),
         )
         for row in rows

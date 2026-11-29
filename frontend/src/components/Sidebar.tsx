@@ -11,7 +11,7 @@ export default function Sidebar() {
       </div>
 
       <p className="hidden text-sm text-gray-500 md:block">
-        Upload PDFs, then ask questions about them.
+        Upload documents, then ask questions about them.
       </p>
 
       <UploadPanel />

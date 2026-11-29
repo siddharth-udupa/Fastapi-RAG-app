@@ -5,6 +5,7 @@ export interface SourceChunk {
   chunk_index: number
   similarity: number
   content: string
+  metadata: Record<string, string | number>
 }
 
 export interface QueryResponse {

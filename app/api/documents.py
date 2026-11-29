@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from app.core.db import get_db
 from app.schemas.document import DocumentUploadResponse
 from app.services.ingestion import ingest_document
+from app.services.parsing import SUPPORTED_EXTENSIONS, detect_file_type
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -17,15 +18,24 @@ def upload_document(
     db: Session = Depends(get_db),
 ) -> DocumentUploadResponse:
     """
-    Upload a PDF. The file is parsed, chunked, embedded and stored.
+    Upload a document. Supported formats are parsed, chunked, embedded and
+    stored.
 
     `UploadFile = File(...)` is FastAPI's file-upload support, roughly the
     equivalent of multer in Express.
     `Depends(get_db)` is dependency injection: FastAPI creates a DB session,
     passes it here, and closes it when the request finishes.
     """
-    if not file.filename or not file.filename.lower().endswith(".pdf"):
-        raise HTTPException(status_code=400, detail="Only PDF files are supported.")
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="The uploaded file has no name.")
+
+    try:
+        detect_file_type(file.filename)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported file type. Supported files: {SUPPORTED_EXTENSIONS}.",
+        ) from exc
 
     # This endpoint is sync (`def`), so we cannot `await file.read()`.
     # `file.file` is the underlying SpooledTemporaryFile and supports a
@@ -41,7 +51,7 @@ def upload_document(
             db=db,
         )
     except ValueError as exc:
-        # Expected, user-fixable problems: scanned PDF, no text, etc.
+        # Expected, user-fixable problems: unsupported/corrupt file, no text, etc.
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         logger.exception("Document ingestion failed")

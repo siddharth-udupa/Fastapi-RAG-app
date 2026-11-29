@@ -10,7 +10,7 @@ import type { ChatMessage } from './types.ts'
 const GREETING: ChatMessage = {
   id: 'greeting',
   role: 'assistant',
-  content: 'Hi! Upload a PDF on the left, then ask me anything about it.',
+  content: 'Hi! Upload a document on the left, then ask me anything about it.',
 }
 
 // crypto.randomUUID() only exists in secure contexts, so a plain counter keeps

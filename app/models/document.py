@@ -1,8 +1,8 @@
 import uuid
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Text, func
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Text, func, text
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import relationship
 
 from app.core.config import settings
@@ -51,6 +51,18 @@ class DocumentChunk(Base):
 
     content = Column(Text, nullable=False)
     chunk_index = Column(Integer, nullable=False)  # position inside the document
+
+    # Metadata (source, file type, page/slide/sheet, ...) attached to the chunk
+    # at split time and stored next to its vector for filtering and citations.
+    # The attribute is named `chunk_metadata` because `metadata` is reserved
+    # by SQLAlchemy's declarative base; the DB column is still "metadata".
+    chunk_metadata = Column(
+        "metadata",
+        JSONB,
+        nullable=False,
+        default=dict,
+        server_default=text("'{}'::jsonb"),
+    )
 
     # The vector must have the same size as the embedding model's output.
     # For gemini-embedding-2 that is 3072 floats.

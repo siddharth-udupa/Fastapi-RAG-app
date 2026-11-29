@@ -1,12 +1,11 @@
-import io
 from typing import TypedDict
 
-from pypdf import PdfReader
 from sqlalchemy.orm import Session
 
 from app.llm.embeddings import embed_documents
 from app.models.document import Document, DocumentChunk
-from app.services.chunking import chunk_text
+from app.services.chunking import chunk_document
+from app.services.parsing import parse_document
 
 
 class IngestionResult(TypedDict):
@@ -17,44 +16,28 @@ class IngestionResult(TypedDict):
     chunks_created: int
 
 
-def parse_pdf(file_bytes: bytes) -> str:
-    """Extract all text from a PDF into one string, page by page."""
-    reader = PdfReader(io.BytesIO(file_bytes))
-    pages = [page.extract_text() or "" for page in reader.pages]
-    # Double newline keeps page/paragraph boundaries intact for the splitter.
-    return "\n\n".join(pages)
-
-
 def ingest_document(filename: str, file_bytes: bytes, db: Session) -> IngestionResult:
     """
     Full ingestion pipeline:
 
-    PDF bytes
-      -> text          (parse_pdf)
-      -> chunks        (chunk_text)
-      -> vectors       (embed_documents, one batch call)
-      -> database      (Document + DocumentChunk rows)
+    file bytes
+      -> text + section metadata (parse_document)
+      -> recursive chunks, each with metadata (chunk_document)
+      -> vectors                 (embed_documents, one batch call)
+      -> database                (Document + DocumentChunk rows)
 
     The embedding call happens BEFORE any database write, so a failed API
     call leaves the database untouched. The commit is wrapped in a
     try/except so a failed insert rolls back cleanly.
     """
-    try:
-        raw_text = parse_pdf(file_bytes)
-    except Exception as exc:
-        raise ValueError("Could not read this PDF. It may be corrupted.") from exc
+    parsed = parse_document(filename, file_bytes)
 
-    if not raw_text.strip():
-        raise ValueError(
-            "No extractable text found in this PDF. "
-            "It may be a scanned/image-only document."
-        )
-
-    chunks = chunk_text(raw_text)
+    chunks = chunk_document(parsed, filename=filename)
     if not chunks:
         raise ValueError("The document produced no text chunks.")
 
-    embeddings = embed_documents(chunks)
+    # Metadata is on every Chunk before this point; only the text is embedded.
+    embeddings = embed_documents([chunk.content for chunk in chunks])
 
     try:
         document = Document(filename=filename)
@@ -66,11 +49,12 @@ def ingest_document(filename: str, file_bytes: bytes, db: Session) -> IngestionR
         chunk_rows = [
             DocumentChunk(
                 document_id=document.id,
-                content=chunk,
-                chunk_index=index,
+                content=chunk.content,
+                chunk_index=chunk.metadata["chunk_index"],
+                chunk_metadata=chunk.metadata,
                 embedding=embedding,
             )
-            for index, (chunk, embedding) in enumerate(zip(chunks, embeddings))
+            for chunk, embedding in zip(chunks, embeddings)
         ]
         db.add_all(chunk_rows)
         db.commit()

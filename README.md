@@ -8,9 +8,11 @@ replaced or extended without rewriting the app.
 
 ## What it does
 
-1. You upload a PDF.
-2. The PDF is parsed, split into chunks, embedded, and stored in PostgreSQL
-   (with the `pgvector` extension).
+1. You upload a document (PDF, Word, PowerPoint, Excel, plain text, Markdown,
+   CSV/JSON/YAML, HTML, ...).
+2. It is parsed, split into recursive chunks, embedded, and stored in PostgreSQL
+   (with the `pgvector` extension). Each chunk keeps metadata such as its
+   source file, file type and page/slide/sheet number.
 3. You ask a question.
 4. The question is embedded, the closest chunks are retrieved, and the result
    is sent to Gemini together with the question.
@@ -27,20 +29,26 @@ and answer from general knowledge instead of failing with a 404.
 ### Ingestion
 
 ```
-PDF bytes
-   │  app/services/ingestion.py :: parse_pdf()
+file bytes
+   │  app/services/parsing.py :: parse_document()       ← format-specific parser
    ▼
-raw text
-   │  app/services/chunking.py :: chunk_text()
+sections of text (+ page/slide/sheet metadata)
+   │  app/services/chunking.py :: chunk_document()      ← recursive splitter
    ▼
-chunks (list[str])
+chunks (text + metadata attached to every chunk)
    │  app/llm/embeddings.py :: embed_documents()       ← one batched API call
    ▼
 vectors (3072 floats each)
    │  SQLAlchemy
    ▼
-documents + document_chunks tables
+documents + document_chunks tables (metadata stored as JSONB)
 ```
+
+Supported extensions: `.pdf`, `.docx`, `.pptx`, `.xlsx`, `.txt`, `.md`,
+`.markdown`, `.csv`, `.tsv`, `.json`, `.yaml`, `.yml`, `.xml`, `.log`,
+`.html`, `.htm`. Office files are read from their OOXML zip contents with the
+standard library, so no extra Python packages are required. Unsupported or
+image-only files are rejected with a clear 400 error.
 
 ### Query
 
@@ -86,8 +94,9 @@ app/
     document.py              Upload request/response shapes
     query.py                 Query request/response shapes
   services/                  ← application logic (no provider SDK imports)
-    chunking.py              Text splitting
-    ingestion.py             PDF -> chunks -> embeddings -> DB
+    parsing.py               Format parsers -> text sections + metadata
+    chunking.py              Recursive splitting, metadata on every chunk
+    ingestion.py             files -> chunks -> embeddings -> DB
     retrieval.py             Vector search + RetrievedChunk dataclass
     prompts.py               System prompts + context formatting
     generation.py            Prompt building; delegates the call to app/llm
@@ -119,7 +128,7 @@ requirements.txt             Full pinned lock (direct + transitive libraries)
 
 | Method | Path                        | Purpose                              |
 | ------ | --------------------------- | ------------------------------------ |
-| POST   | `/api/v1/documents/upload`  | Upload and ingest a PDF              |
+| POST   | `/api/v1/documents/upload`  | Upload and ingest a document         |
 | POST   | `/api/v1/query`             | Full JSON answer + sources           |
 | POST   | `/api/v1/query/stream`      | Streamed answer + sources (SSE)      |
 | GET    | `/health`                   | Health check                         |
@@ -331,6 +340,13 @@ a strict refusal instead of a general-knowledge answer, edit
 the column is `vector(3072)` (see the second Alembic migration). If you change
 `EMBEDDING_MODEL`, check its output size and create a migration that resizes
 the column.
+
+**Chunk metadata survives the whole pipeline.** The parser tags text sections
+with their origin (page, slide, sheet), and LangChain's recursive splitter
+copies that metadata onto every chunk it creates. Before embedding, each chunk
+also gets a global `chunk_index` and `total_chunks`. The metadata is stored in
+a JSONB column next to the vector, returned with every source, and shown in the
+prompt so citations can name a page/slide/sheet.
 
 **No vector index yet.** pgvector's HNSW/IVFFlat indexes support at most 2000
 dimensions for the `vector` type. With 3072 dimensions, Postgres does an exact

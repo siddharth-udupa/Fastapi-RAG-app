@@ -1,3 +1,4 @@
+from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -31,6 +32,7 @@ class SourceChunk(BaseModel):
     chunk_index: int
     similarity: float
     content: str
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
     @classmethod
     def from_retrieved(cls, chunk: RetrievedChunk) -> "SourceChunk":
@@ -42,6 +44,7 @@ class SourceChunk(BaseModel):
             chunk_index=chunk.chunk_index,
             similarity=chunk.similarity,
             content=chunk.content,
+            metadata=chunk.metadata,
         )
 
 
