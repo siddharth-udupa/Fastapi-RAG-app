@@ -18,7 +18,7 @@ if config.config_file_name is not None:
 # If you add a new model file later, import it here too.
 from app.core.config import settings
 from app.core.db import Base
-from app.models import document  # noqa: F401 — import needed for side-effect (registers models)
+from app.models import document, user  # noqa: F401
 
 # This is what autogenerate diffs against. Must NOT be None.
 target_metadata = Base.metadata

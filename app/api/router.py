@@ -1,13 +1,21 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
-from app.api import documents, query
+from app.api import auth, documents, query
+from app.core.auth import current_active_user
 
-# This is the API v1 router. main.py mounts it at /api/v1.
+# main.py mounts this router at /api/v1.
 router = APIRouter()
+router.include_router(auth.router, prefix="/auth", tags=["Auth"])
 
-# Final paths:
-#   POST /api/v1/documents/upload
-#   POST /api/v1/query
-#   POST /api/v1/query/stream
-router.include_router(documents.router, prefix="/documents", tags=["Documents"])
-router.include_router(query.router, prefix="/query", tags=["Query"])
+router.include_router(
+    documents.router,
+    prefix="/documents",
+    tags=["Documents"],
+    dependencies=[Depends(current_active_user)],
+)
+router.include_router(
+    query.router,
+    prefix="/query",
+    tags=["Query"],
+    dependencies=[Depends(current_active_user)],
+)

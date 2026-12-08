@@ -128,25 +128,60 @@ requirements.txt             Full pinned lock (direct + transitive libraries)
 
 | Method | Path                        | Purpose                              |
 | ------ | --------------------------- | ------------------------------------ |
+| POST   | `/api/v1/auth/register`     | Create an account                    |
+| POST   | `/api/v1/auth/login`        | Issue a bearer token                 |
+| GET    | `/api/v1/auth/me`           | Read the signed-in user              |
+| POST   | `/api/v1/auth/logout`       | Revoke the current token             |
 | POST   | `/api/v1/documents/upload`  | Upload and ingest a document         |
 | POST   | `/api/v1/query`             | Full JSON answer + sources           |
 | POST   | `/api/v1/query/stream`      | Streamed answer + sources (SSE)      |
 | GET    | `/health`                   | Health check                         |
 
+### Try authentication with curl
+
+Run `alembic upgrade head` to create the `users` and `auth_access_tokens`
+tables. Registration accepts passwords from 12 to 128 characters. Login takes
+form data and returns a bearer token valid for one hour. Upload and both query
+routes require an active account. All signed-in users share the document
+collection. The existing React client has no authentication flow.
+
 ```bash
+base=http://localhost:8000/api/v1
+email=reader@example.com
+password='local-demo-password-123'
+
+curl --fail-with-body -sS "$base/auth/register" \
+  -H 'Content-Type: application/json' \
+  -d "{\"email\":\"$email\",\"password\":\"$password\"}"
+
+token=$(curl --fail-with-body -sS "$base/auth/login" \
+  --data-urlencode "username=$email" \
+  --data-urlencode "password=$password" | python -c 'import json, sys; print(json.load(sys.stdin)["access_token"])')
+
+curl --fail-with-body -sS "$base/auth/me" -H "Authorization: Bearer $token"
+
 # Upload
-curl -X POST http://localhost:8000/api/v1/documents/upload \
+curl -X POST "$base/documents/upload" \
+  -H "Authorization: Bearer $token" \
   -F "file=@notes.pdf"
 
 # Ask (JSON)
-curl -X POST http://localhost:8000/api/v1/query \
+curl -X POST "$base/query" \
+  -H "Authorization: Bearer $token" \
   -H "Content-Type: application/json" \
   -d '{"question": "What are the main conclusions?", "top_k": 5}'
 
 # Ask (streaming)
-curl -N -X POST http://localhost:8000/api/v1/query/stream \
+curl -N -X POST "$base/query/stream" \
+  -H "Authorization: Bearer $token" \
   -H "Content-Type: application/json" \
   -d '{"question": "What are the main conclusions?"}'
+```
+
+```bash
+# Logout returns 204. A subsequent /auth/me request with this token returns 401.
+curl -i -X POST "$base/auth/logout" -H "Authorization: Bearer $token"
+curl -i "$base/auth/me" -H "Authorization: Bearer $token"
 ```
 
 ### SSE event protocol
