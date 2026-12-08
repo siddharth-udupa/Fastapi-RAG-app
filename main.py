@@ -1,8 +1,9 @@
 import logging
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api.router import router
@@ -45,4 +46,15 @@ def health_check() -> dict[str, str]:
 # before the API routes would hide them. Keep the catch-all mount last.
 STATIC_DIR = Path(__file__).resolve().parent / "frontend" / "dist"
 STATIC_DIR.mkdir(parents=True, exist_ok=True)
+
+
+@app.get("/auth", include_in_schema=False)
+@app.get("/auth/", include_in_schema=False)
+def auth_page() -> FileResponse:
+    index = STATIC_DIR / "index.html"
+    if not index.is_file():
+        raise HTTPException(status_code=404, detail="Frontend build not found.")
+    return FileResponse(index)
+
+
 app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")

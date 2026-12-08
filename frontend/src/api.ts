@@ -1,4 +1,4 @@
-import type { QueryResponse, SourceChunk, UploadResponse } from './types.ts'
+import type { QueryResponse, SourceChunk, UploadResponse, UserProfile } from './types.ts'
 
 // All backend routes live under /api/v1 (see app/api/router.py).
 // Override the base URL at build time with VITE_API_BASE_URL if the frontend
@@ -6,15 +6,67 @@ import type { QueryResponse, SourceChunk, UploadResponse } from './types.ts'
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '/api/v1').replace(/\/$/, '')
 
 async function readError(response: Response, fallback: string): Promise<string> {
-  const data: { detail?: string } = await response.json().catch(() => ({}))
-  return data.detail || `${fallback} (${response.status})`
+  const data: { detail?: unknown } | null = await response.json().catch(() => null)
+  const detail = data?.detail
+  if (detail === 'LOGIN_BAD_CREDENTIALS') return 'The email or password is incorrect.'
+  if (detail === 'REGISTER_USER_ALREADY_EXISTS') return 'An account already exists for this email.'
+  if (typeof detail === 'string') return detail
+  if (detail && typeof detail === 'object' && 'reason' in detail && typeof detail.reason === 'string') {
+    return detail.reason
+  }
+  return `${fallback} (${response.status})`
 }
 
-export async function uploadDocument(file: File): Promise<UploadResponse> {
+export type ApiRequest = (path: string, options?: RequestInit) => Promise<Response>
+
+export const sessionRequest: ApiRequest = (path, options) => {
+  const headers = new Headers(options?.headers)
+  headers.set('X-RAG-Session', '1')
+  return fetch(`${API_BASE}${path}`, { ...options, headers, credentials: 'include' })
+}
+
+export async function registerAccount(email: string, password: string): Promise<void> {
+  const response = await fetch(`${API_BASE}/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  })
+  if (!response.ok) throw new Error(await readError(response, 'Registration failed'))
+}
+
+export async function getSessionUser(signal?: AbortSignal): Promise<UserProfile | null> {
+  const response = await sessionRequest('/auth/session/me', { signal, cache: 'no-store' })
+  if (response.status === 401) return null
+  if (!response.ok) throw new Error(await readError(response, 'Could not check your session'))
+  return response.json()
+}
+
+export async function signIn(email: string, password: string): Promise<UserProfile> {
+  const response = await sessionRequest('/auth/session/login', {
+    method: 'POST',
+    body: new URLSearchParams({ username: email, password }),
+  })
+  if (!response.ok) throw new Error(await readError(response, 'Sign-in failed'))
+
+  const user = await getSessionUser()
+  if (!user) {
+    throw new Error('Could not start a session. Allow cookies and use HTTPS or localhost.')
+  }
+  return user
+}
+
+export async function signOut(): Promise<void> {
+  const response = await sessionRequest('/auth/session/logout', { method: 'POST' })
+  if (!response.ok && response.status !== 401) {
+    throw new Error(await readError(response, 'Sign-out failed'))
+  }
+}
+
+export async function uploadDocument(request: ApiRequest, file: File): Promise<UploadResponse> {
   const formData = new FormData()
   formData.append('file', file)
 
-  const response = await fetch(`${API_BASE}/documents/upload`, {
+  const response = await request('/documents/upload', {
     method: 'POST',
     body: formData,
   })
@@ -26,8 +78,8 @@ export async function uploadDocument(file: File): Promise<UploadResponse> {
   return response.json()
 }
 
-export async function askQuestion(question: string): Promise<QueryResponse> {
-  const response = await fetch(`${API_BASE}/query`, {
+export async function askQuestion(request: ApiRequest, question: string): Promise<QueryResponse> {
+  const response = await request('/query', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ question }),
@@ -77,10 +129,11 @@ type StreamEvent = SourcesEvent | TokenEvent | DoneEvent | ErrorEvent
  * a blank line marks the end of an event.
  */
 export async function* streamQuestion(
+  request: ApiRequest,
   question: string,
   { onOpen }: { onOpen?: () => void } = {},
 ): AsyncGenerator<StreamEvent, void, unknown> {
-  const response = await fetch(`${API_BASE}/query/stream`, {
+  const response = await request('/query/stream', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ question }),

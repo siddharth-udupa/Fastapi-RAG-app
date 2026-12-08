@@ -1,3 +1,8 @@
+export interface UserProfile {
+  id: string
+  email: string
+}
+
 export interface SourceChunk {
   chunk_id: string
   document_id: string

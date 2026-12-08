@@ -132,18 +132,39 @@ requirements.txt             Full pinned lock (direct + transitive libraries)
 | POST   | `/api/v1/auth/login`        | Issue a bearer token                 |
 | GET    | `/api/v1/auth/me`           | Read the signed-in user              |
 | POST   | `/api/v1/auth/logout`       | Revoke the current token             |
+| POST   | `/api/v1/auth/session/login`  | Create a browser session           |
+| GET    | `/api/v1/auth/session/me`     | Check the browser session           |
+| POST   | `/api/v1/auth/session/logout` | Revoke the browser session          |
 | POST   | `/api/v1/documents/upload`  | Upload and ingest a document         |
 | POST   | `/api/v1/query`             | Full JSON answer + sources           |
 | POST   | `/api/v1/query/stream`      | Streamed answer + sources (SSE)      |
 | GET    | `/health`                   | Health check                         |
 
+### Browser authentication
+
+Open `/auth` to create an account or sign in. Signed-out visitors to the chat
+at `/` are redirected there. The frontend checks the session when it loads
+and returns to the sign-in page if an API request is rejected with a 401.
+
+FastAPI Users stores session tokens in PostgreSQL. The browser receives its
+token in an HttpOnly, SameSite=Lax cookie with a one-hour lifetime. Signing
+out revokes the token and clears the cookie. Cookie login, logout, and RAG
+POST requests send the `X-RAG-Session: 1` header to prevent cross-origin
+form submissions from using the session.
+
+Use HTTPS for deployments. Local development works on `http://localhost`
+through the Vite proxy or FastAPI's built frontend. For development over plain
+HTTP on another host, set `AUTH_COOKIE_SECURE=false` in `.env`.
+If deploying the frontend and API separately, keep them on the same site and
+add the frontend's origin to `CORS_ORIGINS`.
+
 ### Try authentication with curl
 
-Run `alembic upgrade head` to create the `users` and `auth_access_tokens`
+Run `alembic upgrade head` to create the `auth_users` and `auth_access_tokens`
 tables. Registration accepts passwords from 12 to 128 characters. Login takes
 form data and returns a bearer token valid for one hour. Upload and both query
 routes require an active account. All signed-in users share the document
-collection. The existing React client has no authentication flow.
+collection.
 
 ```bash
 base=http://localhost:8000/api/v1

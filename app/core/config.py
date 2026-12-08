@@ -14,6 +14,8 @@ class Settings(BaseSettings):
     DATABASE_URL: str
     GEMINI_API_KEY: str
 
+    AUTH_COOKIE_SECURE: bool = True
+
     # --- Ingestion (how we split documents) -----------------------------
     CHUNK_SIZE: int = 1000
     CHUNK_OVERLAP: int = 200

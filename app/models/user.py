@@ -9,15 +9,15 @@ from app.core.db import Base
 
 
 class User(SQLAlchemyBaseUserTableUUID, Base):
-    __tablename__ = "users"
+    __tablename__ = "auth_users"
 
     email: Mapped[str] = mapped_column(String(320), nullable=False)
-    __table_args__ = (Index("ix_users_email_lower", func.lower(email), unique=True),)
+    __table_args__ = (Index("ix_auth_users_email_lower", func.lower(email), unique=True),)
 
 
 class AccessToken(SQLAlchemyBaseAccessTokenTable[UUID], Base):
     __tablename__ = "auth_access_tokens"
 
     user_id: Mapped[UUID] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+        ForeignKey("auth_users.id", ondelete="CASCADE"), nullable=False, index=True
     )

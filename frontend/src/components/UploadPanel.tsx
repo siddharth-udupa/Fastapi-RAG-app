@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import type { ChangeEvent } from 'react'
 
-import { uploadDocument } from '../api.ts'
+import { uploadDocument, type ApiRequest } from '../api.ts'
 
 type UploadResultType = 'info' | 'success' | 'error'
 
@@ -10,7 +10,7 @@ interface UploadResult {
   message: string
 }
 
-export default function UploadPanel() {
+export default function UploadPanel({ request }: { request: ApiRequest }) {
   const inputRef = useRef<HTMLInputElement>(null)
   const [file, setFile] = useState<File | null>(null)
   const [uploading, setUploading] = useState(false)
@@ -31,7 +31,7 @@ export default function UploadPanel() {
     })
 
     try {
-      const data = await uploadDocument(file)
+      const data = await uploadDocument(request, file)
       setResult({
         type: 'success',
         message: `Indexed ${data.chunks_created} chunks from ${data.filename}.`,

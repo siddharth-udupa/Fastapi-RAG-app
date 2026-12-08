@@ -1,6 +1,6 @@
 import { useState } from 'react'
 
-import { askQuestion, streamQuestion } from './api.ts'
+import { askQuestion, streamQuestion, type ApiRequest } from './api.ts'
 import ChatHeader from './components/ChatHeader.tsx'
 import Composer from './components/Composer.tsx'
 import MessageList from './components/MessageList.tsx'
@@ -22,7 +22,13 @@ function createMessageId(): string {
   return `message-${nextMessageId}`
 }
 
-export default function App() {
+interface AppProps {
+  email: string
+  request: ApiRequest
+  onSignOut: () => Promise<void>
+}
+
+export default function App({ email, request, onSignOut }: AppProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([GREETING])
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState('')
@@ -62,7 +68,7 @@ export default function App() {
 
     try {
       if (stream) {
-        for await (const event of streamQuestion(question, {
+        for await (const event of streamQuestion(request, question, {
           onOpen: () => setStatus('Generating answer...'),
         })) {
           if (event.name === 'sources') {
@@ -75,7 +81,7 @@ export default function App() {
           }
         }
       } else {
-        const data = await askQuestion(question)
+        const data = await askQuestion(request, question)
         patchMessage(replyId, {
           content: data.answer,
           thinking: false,
@@ -97,10 +103,10 @@ export default function App() {
 
   return (
     <div className="grid h-dvh grid-cols-1 grid-rows-[auto_minmax(0,1fr)] overflow-hidden md:grid-cols-[300px_minmax(0,1fr)] md:grid-rows-1">
-      <Sidebar />
+      <Sidebar request={request} />
 
       <main className="flex min-h-0 min-w-0 flex-col overflow-hidden">
-        <ChatHeader status={status} />
+        <ChatHeader status={status} email={email} onSignOut={onSignOut} />
         <MessageList messages={messages} />
         <Composer
           busy={busy}
