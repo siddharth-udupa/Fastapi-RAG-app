@@ -14,9 +14,12 @@ replaced or extended without rewriting the app.
    (with the `pgvector` extension). Each chunk keeps metadata such as its
    source file, file type and page/slide/sheet number.
 3. You ask a question.
-4. The question is embedded, the closest chunks are retrieved, and the result
-   is sent to Gemini together with the question.
-5. The answer is returned with the sources that were used.
+4. A copy of the question is embedded for cosine search. BM25 searches the
+   same question text for keyword matches. PostgreSQL combines the rankings,
+   applies any source filters, and returns up to 20 candidate chunks.
+5. A local MiniLM cross-encoder scores each candidate against the question.
+   Gemini receives the original question and up to five chunks in descending
+   relevance order. The chat streams the answer and shows those sources.
 
 **Important:** the LLM is called whether or not retrieval finds anything.
 When there are no matches, a different system prompt tells the model to say so
@@ -54,12 +57,14 @@ image-only files are rejected with a clear 400 error.
 
 ```
 question
-   │  app/llm/embeddings.py :: embed_query()           ← RETRIEVAL_QUERY task
+   │  app/llm/embeddings.py :: embed_query()          ← embed the original question
+   │  app/services/retrieval.py :: retrieve_chunks()  ← cosine + BM25, fuse ranks
+   │                                                   and apply metadata filters
    ▼
-query vector
-   │  app/services/retrieval.py :: retrieve_chunks()   ← pgvector cosine search
+up to 20 candidate chunks
+   │  app/services/reranking.py :: rerank_chunks()   ← local CPU relevance scores
    ▼
-RagContext (0..top_k chunks)
+RagContext (up to 5 chunks)
    │  app/services/prompts.py :: build_user_prompt()   ← context construction
    ▼
 prompt + system instruction
@@ -97,10 +102,11 @@ app/
     parsing.py               Format parsers -> text sections + metadata
     chunking.py              Recursive splitting, metadata on every chunk
     ingestion.py             files -> chunks -> embeddings -> DB
-    retrieval.py             Vector search + RetrievedChunk dataclass
+    retrieval.py             Hybrid search, metadata filters, RetrievedChunk
     prompts.py               System prompts + context formatting
     generation.py            Prompt building; delegates the call to app/llm
     rag.py                   RagPipeline: prepare() / answer() / stream()
+    reranking.py             Local cross-encoder for candidate relevance
   api/                       ← HTTP layer
     dependencies.py          get_pipeline (swap retrievers in one place)
     documents.py             POST /documents/upload
@@ -190,7 +196,7 @@ curl -X POST "$base/documents/upload" \
 curl -X POST "$base/query" \
   -H "Authorization: Bearer $token" \
   -H "Content-Type: application/json" \
-  -d '{"question": "What are the main conclusions?", "top_k": 5}'
+  -d '{"question": "What are the main conclusions?", "top_k": 5, "metadata_filters": {"source": "notes.pdf", "page": 2}}'
 
 # Ask (streaming)
 curl -N -X POST "$base/query/stream" \
@@ -198,6 +204,12 @@ curl -N -X POST "$base/query/stream" \
   -H "Content-Type: application/json" \
   -d '{"question": "What are the main conclusions?"}'
 ```
+
+Both query endpoints accept optional `metadata_filters` for `source` (filename),
+`file_type` (such as `pdf` or `xlsx`), `page`, `slide`, and `sheet`. All
+provided fields must match exactly. In chat, set them under **Filter sources**.
+Filters apply before the 20-candidate cutoff. After reranking, `top_k` controls
+how many chunks reach Gemini, up to five. The default is five.
 
 ```bash
 # Logout returns 204. A subsequent /auth/me request with this token returns 401.
@@ -248,6 +260,16 @@ alembic upgrade head
 uvicorn main:app --reload
 ```
 
+The first query with matching chunks downloads the MiniLM cross-encoder weights
+(about 80 MB). Later queries score chunks locally on the backend CPU. Set
+`FASTEMBED_CACHE_PATH` to a persistent directory if your deployment clears the
+default temporary cache. With the project environment active, you can download
+the weights ahead of time by running the following from the repository root.
+
+```bash
+python -c 'from app.services.reranking import get_reranker; get_reranker()'
+```
+
 Frontend (in a second terminal):
 
 ```bash
@@ -289,23 +311,15 @@ origin, so CORS is not involved.
 
 ```python
 def retrieve_chunks(
-    *, question: str, db: Session, top_k: int, min_similarity: float
+    *, question: str, db: Session, top_k: int, min_similarity: float,
+    metadata_filters: dict[str, str | int] | None = None,
 ) -> list[RetrievedChunk]: ...
 ```
 
-A hybrid retriever only has to return the same `list[RetrievedChunk]`:
-
-```python
-class HybridRetriever:
-    def __call__(self, *, question, db, top_k, min_similarity):
-        vector_hits = retrieve_chunks(...)
-        keyword_hits = search_bm25(...)
-        return merge_and_dedupe(vector_hits, keyword_hits)[:top_k]
-
-pipeline = RagPipeline(retriever=HybridRetriever())
-```
-
-The API and generation layers do not change.
+The default retriever combines pgvector cosine similarity and BM25 using
+reciprocal rank fusion. `MIN_SIMILARITY` gates the cosine ranking. A chunk
+can still qualify through BM25, and source `similarity` remains its cosine
+score. The BM25 migration derives and indexes terms for existing chunks.
 
 In the API, `get_pipeline()` in `app/api/dependencies.py` is a FastAPI dependency, so
 you can switch retrievers in one place or override it in tests:
@@ -313,12 +327,14 @@ you can switch retrievers in one place or override it in tests:
 ```python
 # app/api/dependencies.py
 def get_pipeline() -> RagPipeline:
-    return RagPipeline(retriever=HybridRetriever())
+    return RagPipeline(retriever=CustomRetriever())
 ```
 
 ```python
 # tests
-app.dependency_overrides[get_pipeline] = lambda: RagPipeline(retriever=FakeRetriever())
+app.dependency_overrides[get_pipeline] = lambda: RagPipeline(
+    retriever=FakeRetriever(), reranker=lambda question, chunks: chunks,
+)
 ```
 
 ### 2. Add stages inside `RagPipeline.prepare()`
@@ -330,9 +346,7 @@ Add advanced stages there, in order:
 | --------------------------- | ------------------------------------------ |
 | Query rewriting / expansion | before calling the retriever               |
 | Multi-query retrieval       | call the retriever several times, merge    |
-| Hybrid search (BM25 + vec)  | a new `Retriever` implementation           |
-| Metadata filtering          | add filters to the retriever protocol      |
-| Reranking (cross-encoder)   | reorder `chunks` after retrieval           |
+| Reranking (already enabled) | replace the `reranker` in `RagPipeline`    |
 | MMR / deduplication         | post-process `chunks`                      |
 | Context compression         | summarise/prune chunks before prompting    |
 | Parent-document retrieval   | fetch parent text using chunk metadata     |

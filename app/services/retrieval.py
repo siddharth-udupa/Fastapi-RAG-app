@@ -2,13 +2,85 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.llm.embeddings import embed_query
 
 logger = logging.getLogger(__name__)
+
+# BM25 treats each chunk as a document. Compute term frequency from the
+# matching chunks and inverse document frequency over the searchable corpus.
+# BM25 uses k1=1.2 and b=0.75. Reciprocal rank fusion uses k=60 so the
+# cosine and BM25 rankings can be combined without comparing their scores.
+HYBRID_SEARCH = text(
+    """
+    WITH query_terms AS (
+        SELECT array_remove(
+            regexp_split_to_array(lower(:question), '[^[:alnum:]_]+'), ''
+        ) AS terms
+    ),
+    semantic_scores AS MATERIALIZED (
+        SELECT id, NULLIF(
+            1 - (embedding <=> CAST(:query_vector AS vector)), 'NaN'::double precision
+        ) AS similarity
+        FROM document_chunks
+        WHERE embedding IS NOT NULL
+    ),
+    semantic_ranks AS (
+        SELECT id, row_number() OVER (ORDER BY similarity DESC, id) AS rank
+        FROM semantic_scores
+        WHERE similarity >= :min_similarity
+    ),
+    corpus_stats AS (
+        SELECT count(*) AS chunk_count, avg(cardinality(search_terms)) AS avg_length
+        FROM document_chunks
+        WHERE embedding IS NOT NULL
+    ),
+    term_frequencies AS (
+        SELECT c.id, term, cardinality(c.search_terms) AS chunk_length,
+               count(*) AS term_frequency
+        FROM query_terms AS q
+        JOIN document_chunks AS c ON c.search_terms && q.terms
+        CROSS JOIN LATERAL unnest(c.search_terms) AS t(term)
+        WHERE c.embedding IS NOT NULL AND t.term = ANY(q.terms)
+        GROUP BY c.id, term
+    ),
+    term_stats AS (
+        SELECT *, count(*) OVER (PARTITION BY term) AS document_frequency
+        FROM term_frequencies
+    ),
+    keyword_scores AS (
+        SELECT id, sum(
+            ln(1 + (chunk_count - document_frequency + 0.5)
+                / (document_frequency + 0.5))
+            * (term_frequency * 2.2)
+            / (term_frequency + 1.2 * (0.25 + 0.75 * chunk_length / avg_length))
+        ) AS bm25
+        FROM term_stats
+        CROSS JOIN corpus_stats
+        GROUP BY id
+    ),
+    keyword_ranks AS (
+        SELECT id, row_number() OVER (ORDER BY bm25 DESC, id) AS rank
+        FROM keyword_scores
+    )
+    SELECT c.id AS chunk_id, c.document_id, d.filename, c.content,
+           c.chunk_index, c.metadata, coalesce(s.similarity, 0) AS similarity
+    FROM semantic_ranks AS semantic
+    FULL JOIN keyword_ranks AS keyword USING (id)
+    JOIN semantic_scores AS s USING (id)
+    JOIN document_chunks AS c USING (id)
+    JOIN documents AS d ON d.id = c.document_id
+    WHERE (jsonb_build_object('source', d.filename) || c.metadata) @> :metadata_filters
+    ORDER BY coalesce(1.0 / (60 + semantic.rank), 0)
+           + coalesce(1.0 / (60 + keyword.rank), 0) DESC,
+             s.similarity DESC NULLS LAST, c.id
+    LIMIT :top_k
+    """
+).bindparams(bindparam("metadata_filters", type_=JSONB))
 
 
 @dataclass(frozen=True)
@@ -35,57 +107,18 @@ def retrieve_chunks(
     db: Session,
     top_k: int = settings.TOP_K,
     min_similarity: float = settings.MIN_SIMILARITY,
+    metadata_filters: dict[str, str | int] | None = None,
 ) -> list[RetrievedChunk]:
-    """
-    Find the chunks that are most semantically similar to the question.
-
-    The three steps of vector search:
-    1. Embed the question with the SAME model used for the documents.
-    2. Ask pgvector for the nearest vectors, using cosine distance (`<=>`).
-    3. Keep the top_k results, optionally dropping weak matches.
-
-    Cosine distance vs similarity:
-    - `<=>` returns a distance: 0 = identical, larger = less similar.
-    - `1 - distance` converts it to similarity: 1 = identical.
-    We sort by distance ascending (equivalently similarity descending).
-
-    If the table is empty, this simply returns an empty list. That is not an
-    error: the pipeline will still call the LLM with no context.
-    """
+    """Fuse cosine and BM25 rankings, then filter before taking the top chunks."""
     query_vector = embed_query(question)
 
-    # The CTE computes similarity once per row, so we can filter on it and
-    # still ORDER BY it. `embedding IS NOT NULL` skips chunks whose embedding
-    # job failed or is still pending.
-    sql = text(
-        """
-        WITH ranked AS (
-            SELECT
-                c.id            AS chunk_id,
-                c.document_id   AS document_id,
-                d.filename      AS filename,
-                c.content       AS content,
-                c.chunk_index   AS chunk_index,
-                c.metadata      AS metadata,
-                1 - (c.embedding <=> CAST(:query_vector AS vector)) AS similarity
-            FROM document_chunks AS c
-            JOIN documents AS d ON d.id = c.document_id
-            WHERE c.embedding IS NOT NULL
-        )
-        SELECT *
-        FROM ranked
-        WHERE similarity >= :min_similarity
-        ORDER BY similarity DESC
-        LIMIT :top_k
-        """
-    )
-
     rows = db.execute(
-        sql,
+        HYBRID_SEARCH,
         {
-            # pgvector accepts the text format: '[0.1, 0.2, ...]'
+            "question": question,
             "query_vector": str(query_vector),
             "min_similarity": min_similarity,
+            "metadata_filters": metadata_filters or {},
             "top_k": top_k,
         },
     ).fetchall()
@@ -104,9 +137,8 @@ def retrieve_chunks(
     ]
 
     logger.info(
-        "retrieved %d chunk(s) for question=%r (top_k=%d)",
+        "retrieved %d chunk(s) (top_k=%d)",
         len(chunks),
-        question,
         top_k,
     )
     return chunks

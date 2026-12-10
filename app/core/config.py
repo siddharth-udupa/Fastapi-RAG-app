@@ -20,11 +20,12 @@ class Settings(BaseSettings):
     CHUNK_SIZE: int = 1000
     CHUNK_OVERLAP: int = 200
 
-    # --- Retrieval (how many chunks we send to the LLM) -----------------
+    # --- Retrieval ------------------------------------------------------
+    # Default number of reranked chunks to send to Gemini, capped at five.
     TOP_K: int = 5
 
-    # Chunks with a cosine similarity below this are thrown away.
-    # 0.0 keeps everything. Raise it later to improve precision.
+    # Minimum cosine similarity for semantic matches. BM25 can still return
+    # exact keyword matches below this threshold.
     MIN_SIMILARITY: float = 0.0
 
     # --- Models ----------------------------------------------------------

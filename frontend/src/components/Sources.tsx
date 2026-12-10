@@ -36,7 +36,7 @@ export default function Sources({ sources, usedContext }: SourcesProps) {
                 {location !== undefined && <> &middot; {location}</>}
               </span>
               <span className="ml-auto whitespace-nowrap text-gray-500">
-                {Math.round(source.similarity * 100)}% match
+                {Math.round(source.similarity * 100)}% semantic match
               </span>
             </summary>
             <pre className="max-h-[220px] overflow-auto whitespace-pre-wrap border-t border-gray-200 bg-white p-2.5 text-[0.76rem] text-gray-700 [overflow-wrap:anywhere]">

@@ -1,10 +1,24 @@
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.config import settings
 from app.services.retrieval import RetrievedChunk
+
+
+class MetadataFilters(BaseModel):
+    """Exact matches against chunk metadata. All provided fields must match."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: str | None = Field(default=None, min_length=1, description="Source filename.")
+    file_type: str | None = Field(
+        default=None, min_length=1, description="Stored type, such as pdf or xlsx."
+    )
+    page: int | None = Field(default=None, ge=1, strict=True)
+    slide: int | None = Field(default=None, ge=1, strict=True)
+    sheet: str | None = Field(default=None, min_length=1)
 
 
 class QueryRequest(BaseModel):
@@ -19,8 +33,9 @@ class QueryRequest(BaseModel):
         default=settings.TOP_K,
         ge=1,
         le=20,
-        description="How many chunks to retrieve before calling the LLM.",
+        description="Number of reranked chunks to pass to Gemini, capped at five.",
     )
+    metadata_filters: MetadataFilters = Field(default_factory=MetadataFilters)
 
 
 class SourceChunk(BaseModel):

@@ -1,8 +1,8 @@
 import uuid
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Text, func, text
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy import Column, Computed, DateTime, ForeignKey, Index, Integer, String, Text, func, text
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.orm import relationship
 
 from app.core.config import settings
@@ -39,6 +39,9 @@ class DocumentChunk(Base):
     """
 
     __tablename__ = "document_chunks"
+    __table_args__ = (
+        Index("ix_document_chunks_search_terms", "search_terms", postgresql_using="gin"),
+    )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
 
@@ -50,6 +53,15 @@ class DocumentChunk(Base):
     )
 
     content = Column(Text, nullable=False)
+    # PostgreSQL maintains the term list for BM25 when chunk text changes.
+    search_terms = Column(
+        ARRAY(Text),
+        Computed(
+            "array_remove(regexp_split_to_array(lower(content), '[^[:alnum:]_]+'), '')",
+            persisted=True,
+        ),
+        nullable=False,
+    )
     chunk_index = Column(Integer, nullable=False)  # position inside the document
 
     # Metadata (source, file type, page/slide/sheet, ...) attached to the chunk

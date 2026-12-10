@@ -1,4 +1,4 @@
-import type { QueryResponse, SourceChunk, UploadResponse, UserProfile } from './types.ts'
+import type { MetadataFilters, SourceChunk, UploadResponse, UserProfile } from './types.ts'
 
 // All backend routes live under /api/v1 (see app/api/router.py).
 // Override the base URL at build time with VITE_API_BASE_URL if the frontend
@@ -78,20 +78,6 @@ export async function uploadDocument(request: ApiRequest, file: File): Promise<U
   return response.json()
 }
 
-export async function askQuestion(request: ApiRequest, question: string): Promise<QueryResponse> {
-  const response = await request('/query', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ question }),
-  })
-
-  if (!response.ok) {
-    throw new Error(await readError(response, 'Request failed'))
-  }
-
-  return response.json()
-}
-
 interface SourcesEvent {
   name: 'sources'
   data: {
@@ -131,12 +117,12 @@ type StreamEvent = SourcesEvent | TokenEvent | DoneEvent | ErrorEvent
 export async function* streamQuestion(
   request: ApiRequest,
   question: string,
-  { onOpen }: { onOpen?: () => void } = {},
+  { onOpen, metadataFilters }: { onOpen?: () => void; metadataFilters?: MetadataFilters } = {},
 ): AsyncGenerator<StreamEvent, void, unknown> {
   const response = await request('/query/stream', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ question }),
+    body: JSON.stringify({ question, metadata_filters: metadataFilters }),
   })
 
   if (!response.ok) {

@@ -13,18 +13,19 @@ export interface SourceChunk {
   metadata: Record<string, string | number>
 }
 
-export interface QueryResponse {
-  answer: string
-  sources: SourceChunk[]
-  used_context: boolean
-  model: string
-}
-
 export interface UploadResponse {
   document_id: string
   filename: string
   chunks_created: number
   message: string
+}
+
+export interface MetadataFilters {
+  source?: string
+  file_type?: string
+  page?: number
+  slide?: number
+  sheet?: string
 }
 
 export interface ChatMessage {

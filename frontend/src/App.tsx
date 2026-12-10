@@ -1,11 +1,11 @@
 import { useState } from 'react'
 
-import { askQuestion, streamQuestion, type ApiRequest } from './api.ts'
+import { streamQuestion, type ApiRequest } from './api.ts'
 import ChatHeader from './components/ChatHeader.tsx'
 import Composer from './components/Composer.tsx'
 import MessageList from './components/MessageList.tsx'
 import Sidebar from './components/Sidebar.tsx'
-import type { ChatMessage } from './types.ts'
+import type { ChatMessage, MetadataFilters } from './types.ts'
 
 const GREETING: ChatMessage = {
   id: 'greeting',
@@ -32,7 +32,6 @@ export default function App({ email, request, onSignOut }: AppProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([GREETING])
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState('')
-  const [stream, setStream] = useState(true)
 
   function patchMessage(id: string, patch: Partial<ChatMessage>) {
     setMessages((current) =>
@@ -53,7 +52,7 @@ export default function App({ email, request, onSignOut }: AppProps) {
     )
   }
 
-  async function handleAsk(question: string) {
+  async function handleAsk(question: string, metadataFilters: MetadataFilters) {
     if (!question || busy) return
 
     setBusy(true)
@@ -67,27 +66,18 @@ export default function App({ email, request, onSignOut }: AppProps) {
     ])
 
     try {
-      if (stream) {
-        for await (const event of streamQuestion(request, question, {
-          onOpen: () => setStatus('Generating answer...'),
-        })) {
-          if (event.name === 'sources') {
-            patchMessage(replyId, {
-              sources: event.data.sources,
-              usedContext: event.data.used_context,
-            })
-          } else if (event.name === 'token') {
-            appendToken(replyId, event.data.text)
-          }
+      for await (const event of streamQuestion(request, question, {
+        metadataFilters,
+        onOpen: () => setStatus('Generating answer...'),
+      })) {
+        if (event.name === 'sources') {
+          patchMessage(replyId, {
+            sources: event.data.sources,
+            usedContext: event.data.used_context,
+          })
+        } else if (event.name === 'token') {
+          appendToken(replyId, event.data.text)
         }
-      } else {
-        const data = await askQuestion(request, question)
-        patchMessage(replyId, {
-          content: data.answer,
-          thinking: false,
-          sources: data.sources,
-          usedContext: data.used_context,
-        })
       }
     } catch (error) {
       patchMessage(replyId, {
@@ -108,12 +98,7 @@ export default function App({ email, request, onSignOut }: AppProps) {
       <main className="flex min-h-0 min-w-0 flex-col overflow-hidden">
         <ChatHeader status={status} email={email} onSignOut={onSignOut} />
         <MessageList messages={messages} />
-        <Composer
-          busy={busy}
-          stream={stream}
-          onStreamChange={setStream}
-          onAsk={handleAsk}
-        />
+        <Composer busy={busy} onAsk={handleAsk} />
       </main>
     </div>
   )

@@ -26,18 +26,18 @@ def _prepare_context(
     db: Session,
 ) -> RagContext:
     """
-    Run retrieval for one request and convert infrastructure failures into
-    a clear HTTP 502. This runs BEFORE streaming starts, so a normal error
-    response is still possible here.
+    Retrieve and rerank context before streaming starts, so failures can
+    still return a normal HTTP 502 response.
     """
     try:
         return rag.prepare(
             question=request.question,
             db=db,
             top_k=request.top_k,
+            metadata_filters=request.metadata_filters.model_dump(exclude_none=True),
         )
     except Exception as exc:
-        logger.exception("Retrieval failed")
+        logger.exception("Context preparation failed")
         raise HTTPException(
             status_code=502,
             detail=RETRIEVAL_FAILED_MESSAGE,

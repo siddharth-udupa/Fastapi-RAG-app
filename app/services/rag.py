@@ -6,20 +6,16 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.services.generation import generate_answer, stream_answer
+from app.services.reranking import rerank_chunks
 from app.services.retrieval import RetrievedChunk, retrieve_chunks
 
-# ---------------------------------------------------------------------------
-# The retriever contract
-#
-# A "retriever" is any function that can turn a question into ranked chunks.
-# Today there is exactly one: `retrieve_chunks` (pure vector search).
-#
-# Later you can add hybrid search, MMR, a parent-document retriever, etc.
-# As long as the new function accepts the same arguments and returns
-# list[RetrievedChunk], you can plug it into RagPipeline without touching
-# the API layer or the generation code.
-# ---------------------------------------------------------------------------
+RETRIEVAL_CANDIDATES = 20
+MAX_CONTEXT_CHUNKS = 5
+
+
 class Retriever(Protocol):
+    """Turn a question and optional metadata filters into ranked chunks."""
+
     def __call__(
         self,
         *,
@@ -27,6 +23,7 @@ class Retriever(Protocol):
         db: Session,
         top_k: int,
         min_similarity: float,
+        metadata_filters: dict[str, str | int] | None = None,
     ) -> list[RetrievedChunk]: ...
 
 
@@ -55,13 +52,13 @@ class RagPipeline:
     """
     The complete RAG workflow, split into two readable stages:
 
-        prepare()  -> embed the question + retrieve chunks
+        prepare()  -> embed the question + retrieve, rerank and select chunks
         answer()   -> build the prompt + call the LLM (non-streaming)
         stream()   -> build the prompt + call the LLM (streaming)
 
     Why a class instead of one big function?
     - The retriever is injected in the constructor, so it can be swapped
-      for a better one in tests or in a future hybrid-search version.
+      in tests or to try a different retrieval strategy.
     - Advanced stages (query rewriting, reranking, filtering) belong inside
       `prepare()`. Nothing else in the app needs to change when you add them.
 
@@ -76,33 +73,32 @@ class RagPipeline:
         self,
         retriever: Retriever = retrieve_chunks,
         min_similarity: float = settings.MIN_SIMILARITY,
+        reranker: Callable[[str, list[RetrievedChunk]], list[RetrievedChunk]] = rerank_chunks,
     ) -> None:
         self._retriever = retriever
         self._min_similarity = min_similarity
+        self._reranker = reranker
 
     def prepare(
         self,
         question: str,
         db: Session,
         top_k: int = settings.TOP_K,
+        metadata_filters: dict[str, str | int] | None = None,
     ) -> RagContext:
-        """
-        Stage 1: question -> embedding -> vector search -> chunks.
-
-        Add advanced retrieval here later:
-          1. rewrite the question into better search queries
-          2. retrieve a wider candidate set
-          3. rerank with a cross-encoder
-          4. compress / deduplicate chunks
-          5. build the final RagContext
-        """
-        chunks = self._retriever(
+        """Retrieve filtered candidates and select the highest-scoring chunks."""
+        # Existing injected retrievers can still handle unfiltered requests.
+        filters = {"metadata_filters": metadata_filters} if metadata_filters else {}
+        candidates = self._retriever(
             question=question,
             db=db,
-            top_k=top_k,
+            top_k=RETRIEVAL_CANDIDATES,
             min_similarity=self._min_similarity,
+            **filters,
         )
-        return RagContext(question=question, chunks=chunks)
+        ranked_chunks = self._reranker(question, candidates)
+        context_limit = min(top_k, MAX_CONTEXT_CHUNKS)
+        return RagContext(question=question, chunks=ranked_chunks[:context_limit])
 
     def answer(self, context: RagContext) -> RagAnswer:
         """Stage 2: context -> prompt -> full LLM answer."""

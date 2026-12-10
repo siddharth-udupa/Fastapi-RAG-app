@@ -1,7 +1,6 @@
 from app.services.rag import RagPipeline
 
-# One pipeline for the whole app. The retriever and generator are stateless,
-# so sharing this object across requests is safe.
+# One pipeline for the whole app, shared across requests.
 pipeline = RagPipeline()
 
 
@@ -11,8 +10,7 @@ def get_pipeline() -> RagPipeline:
 
     Why a dependency instead of using the module-level object directly?
     - Tests can override it with `app.dependency_overrides[get_pipeline]`.
-    - To use a hybrid retriever in production, change ONE line here:
-          return RagPipeline(retriever=HybridRetriever())
-      No endpoint code changes.
+    - The default pipeline uses hybrid retrieval and local reranking. Both
+      can be replaced when constructing a pipeline.
     """
     return pipeline
