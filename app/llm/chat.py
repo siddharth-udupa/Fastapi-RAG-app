@@ -1,16 +1,15 @@
 """
 Gemini chat adapter: complete answers and streamed answers.
 
-This module owns everything provider-specific: model fallback, retries,
-per-attempt timeouts, and the Gemini request configuration. Callers pass a
-finished prompt and get back text, so they do not need to know that Gemini
-(or any SDK) is involved.
+This module owns Gemini request configuration, model fallback and retries.
+Callers supply a prompt and receive an answer or a web search decision.
 """
 
 import logging
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from typing import TypeVar
 
 from google.genai import types
 
@@ -20,6 +19,30 @@ from app.llm.errors import LLMUnavailableError
 from app.llm.policy import attempt_timeout, backoff, can_retry, describe
 
 logger = logging.getLogger(__name__)
+ResponseValue = TypeVar("ResponseValue")
+
+WEB_SEARCH_TOOL = types.Tool(
+    function_declarations=[
+        types.FunctionDeclaration(
+            name="web_search",
+            description="Search the public web for missing, current, or hard-to-verify facts.",
+            parameters=types.Schema(
+                type=types.Type.OBJECT,
+                properties={
+                    "query": types.Schema(
+                        type=types.Type.STRING,
+                        description="A concise public search query of at most 400 characters.",
+                    ),
+                },
+                required=["query"],
+            ),
+        ),
+        types.FunctionDeclaration(
+            name="answer_without_search",
+            description="Continue without a web search when the available information is sufficient or the question is limited to uploaded documents.",
+        ),
+    ],
+)
 
 
 @dataclass(frozen=True)
@@ -30,9 +53,15 @@ class GeneratedAnswer:
     model: str
 
 
+@dataclass(frozen=True)
+class _SearchDecision:
+    query: str | None
+
+
 def _generation_config(
     system_instruction: str,
     timeout_seconds: int,
+    tool: types.Tool | None = None,
 ) -> types.GenerateContentConfig:
     """
     Settings for ONE call to the Gemini API.
@@ -46,7 +75,7 @@ def _generation_config(
     `timeout_seconds` is the time left in the current model's budget, so a
     single attempt can never outlive that budget.
     """
-    return types.GenerateContentConfig(
+    config = types.GenerateContentConfig(
         system_instruction=system_instruction,
         temperature=settings.LLM_TEMPERATURE,
         http_options=types.HttpOptions(
@@ -54,19 +83,23 @@ def _generation_config(
             retry_options=types.HttpRetryOptions(attempts=1),
         ),
     )
+    if tool is not None:
+        config.tools = [tool]
+        config.automatic_function_calling = types.AutomaticFunctionCallingConfig(disable=True)
+        config.tool_config = types.ToolConfig(
+            function_calling_config=types.FunctionCallingConfig(mode="ANY"),
+        )
+    return config
 
 
-def generate(prompt: str, system_instruction: str) -> GeneratedAnswer:
-    """
-    Non-streaming generation: wait for the full answer, then return it.
-
-    Use this when you need the complete text (e.g. to save it, evaluate it,
-    or return a JSON response with sources).
-
-    If the primary model cannot serve the request, the next model in
-    `settings.llm_model_chain` is tried. The user always gets an answer as
-    long as ONE model is reachable.
-    """
+def _complete(
+    prompt: str,
+    system_instruction: str,
+    read_response: Callable[[types.GenerateContentResponse], ResponseValue | None],
+    *,
+    tool: types.Tool | None = None,
+) -> tuple[ResponseValue, str]:
+    """Run one non-streaming generation with the configured retry and fallback policy."""
     chain = settings.llm_model_chain
     last_error: BaseException | None = None
 
@@ -84,8 +117,10 @@ def generate(prompt: str, system_instruction: str) -> GeneratedAnswer:
                     config=_generation_config(
                         system_instruction,
                         timeout_seconds=attempt_timeout(deadline),
+                        tool=tool,
                     ),
                 )
+                result = read_response(response)
             except Exception as exc:
                 last_error = exc
                 if not can_retry(exc, attempt, deadline):
@@ -98,15 +133,10 @@ def generate(prompt: str, system_instruction: str) -> GeneratedAnswer:
                 time.sleep(backoff(attempt))
                 continue
 
-            text = (response.text or "").strip()
-            if text:
-                logger.info("generated answer using %s", model)
-                return GeneratedAnswer(text=text, model=model)
+            if result is not None:
+                return result, model
 
-            # The model answered but produced no text (safety filter, or only
-            # "thinking" parts). Another attempt would not help, so move on
-            # to the next model.
-            last_error = LLMUnavailableError(f"{model} returned an empty answer")
+            last_error = LLMUnavailableError(f"{model} returned no usable response")
             break
 
         if index < len(chain) - 1:
@@ -121,6 +151,42 @@ def generate(prompt: str, system_instruction: str) -> GeneratedAnswer:
         "No Gemini model could answer the request. "
         f"Last error: {describe(last_error) if last_error else 'unknown'}"
     )
+
+
+def generate(prompt: str, system_instruction: str) -> GeneratedAnswer:
+    """Wait for a complete answer, then return it with the model name."""
+    text, model = _complete(
+        prompt, system_instruction, lambda response: (response.text or "").strip() or None,
+    )
+    logger.info("generated answer using %s", model)
+    return GeneratedAnswer(text=text, model=model)
+
+
+def _read_search_decision(response: types.GenerateContentResponse) -> _SearchDecision | None:
+    calls = response.function_calls or []
+    if len(calls) != 1:
+        return None
+
+    call = calls[0]
+    args = call.args or {}
+    if call.name == "answer_without_search" and not args:
+        return _SearchDecision(query=None)
+
+    query = args.get("query")
+    if call.name == "web_search" and isinstance(query, str):
+        query = query.strip()
+        if set(args) == {"query"} and 0 < len(query) <= 400:
+            return _SearchDecision(query=query)
+    return None
+
+
+def choose_web_search(prompt: str, system_instruction: str) -> str | None:
+    """Return the model's validated query when it requests a web search."""
+    decision, model = _complete(
+        prompt, system_instruction, _read_search_decision, tool=WEB_SEARCH_TOOL,
+    )
+    logger.info("web search decision from %s (search=%s)", model, decision.query is not None)
+    return decision.query
 
 
 def stream(

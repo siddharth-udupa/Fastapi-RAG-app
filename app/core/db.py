@@ -7,7 +7,7 @@ from app.core.config import settings
 
 # 1. Configure database connections
 engine = create_engine(
-    settings.DATABASE_URL,
+    settings.DATABASE_URL.get_secret_value(),
     pool_pre_ping=True,
     pool_size=5,
     max_overflow=10,

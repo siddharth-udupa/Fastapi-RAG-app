@@ -10,13 +10,14 @@ public surface below instead of the SDK, so swapping providers only means
 rewriting this package.
 """
 
-from app.llm.chat import GeneratedAnswer, generate, stream
+from app.llm.chat import GeneratedAnswer, choose_web_search, generate, stream
 from app.llm.embeddings import embed_documents, embed_query
 from app.llm.errors import LLMUnavailableError
 
 __all__ = [
     "GeneratedAnswer",
     "LLMUnavailableError",
+    "choose_web_search",
     "embed_documents",
     "embed_query",
     "generate",

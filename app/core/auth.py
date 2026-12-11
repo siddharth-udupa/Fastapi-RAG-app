@@ -22,7 +22,7 @@ SESSION_LIFETIME_SECONDS = 3600
 
 # Use the same PostgreSQL database as the synchronous RAG pipeline.
 auth_engine = create_async_engine(
-    make_url(settings.DATABASE_URL).set(drivername="postgresql+psycopg"),
+    make_url(settings.DATABASE_URL.get_secret_value()).set(drivername="postgresql+psycopg"),
     pool_pre_ping=True,
 )
 AuthSession = async_sessionmaker(auth_engine, expire_on_commit=False)

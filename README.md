@@ -19,11 +19,12 @@ replaced or extended without rewriting the app.
    applies any source filters, and returns up to 20 candidate chunks.
 5. A local MiniLM cross-encoder scores each candidate against the question.
    Gemini receives the original question and up to five chunks in descending
-   relevance order. The chat streams the answer and shows those sources.
-
-**Important:** the LLM is called whether or not retrieval finds anything.
-When there are no matches, a different system prompt tells the model to say so
-and answer from general knowledge instead of failing with a 404.
+   relevance order.
+6. With `TAVILY_API_KEY` set, Gemini decides whether it needs public web search.
+   If it requests `web_search`, the backend sends the search query to Tavily
+   and adds up to five results to the original prompt. Gemini then generates
+   the final answer, which the chat streams with document citations and URLs
+   for any web sources used.
 
 ---
 
@@ -68,10 +69,13 @@ RagContext (up to 5 chunks)
    │  app/services/prompts.py :: build_user_prompt()   ← context construction
    ▼
 prompt + system instruction
-   │  app/services/generation.py                        ← prompt building
-   │  app/llm/chat.py                                  ← Gemini + model fallback
+   │  app/llm/chat.py :: choose_web_search()         ← when TAVILY_API_KEY is set
+   │  app/services/web_search.py :: search_web()     ← when Gemini requests search
    ▼
-Gemini answer (streamed or complete)
+original prompt + any web results
+   │  app/llm/chat.py                                 ← final Gemini answer
+   ▼
+answer (streamed or complete)
 ```
 
 The query flow is orchestrated by `RagPipeline` in
@@ -104,7 +108,8 @@ app/
     ingestion.py             files -> chunks -> embeddings -> DB
     retrieval.py             Hybrid search, metadata filters, RetrievedChunk
     prompts.py               System prompts + context formatting
-    generation.py            Prompt building; delegates the call to app/llm
+    generation.py            Prompt building and optional web search orchestration
+    web_search.py            Tavily search adapter
     rag.py                   RagPipeline: prepare() / answer() / stream()
     reranking.py             Local cross-encoder for candidate relevance
   api/                       ← HTTP layer
@@ -255,6 +260,7 @@ pip install -r requirements.txt   # full pinned lock (recommended)
 
 cp .env.example .env
 # edit .env with your DATABASE_URL and GEMINI_API_KEY
+# set TAVILY_API_KEY to enable model-directed public web search
 
 alembic upgrade head
 uvicorn main:app --reload
@@ -402,9 +408,10 @@ the connection but never answers cannot block the request forever.
 
 **No context is not an error.** `retrieve_chunks()` returns `[]` for an empty
 database. `RagPipeline` passes that to the LLM with a no-context system prompt.
-The API returns `used_context: false` and an empty `sources` list. If you prefer
-a strict refusal instead of a general-knowledge answer, edit
-`SYSTEM_PROMPT_WITHOUT_CONTEXT` in `app/services/prompts.py`.
+Gemini can use Tavily for missing public facts or answer from general knowledge.
+If Tavily fails or finds no usable results, Gemini answers what it can and
+explains which current facts it could not verify. The API's `used_context` and
+`sources` fields report uploaded-document context.
 
 **Embedding dimension matters.** `gemini-embedding-2` returns 3072 floats, so
 the column is `vector(3072)` (see the second Alembic migration). If you change

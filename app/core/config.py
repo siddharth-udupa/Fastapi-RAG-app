@@ -1,3 +1,4 @@
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -11,8 +12,11 @@ class Settings(BaseSettings):
     """
 
     # --- Required secrets / connections ---------------------------------
-    DATABASE_URL: str
-    GEMINI_API_KEY: str
+    DATABASE_URL: SecretStr
+    GEMINI_API_KEY: SecretStr
+
+    # Web search is available when a Tavily key is configured.
+    TAVILY_API_KEY: SecretStr | None = None
 
     AUTH_COOKIE_SECURE: bool = True
 
