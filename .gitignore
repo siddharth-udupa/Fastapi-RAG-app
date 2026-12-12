@@ -3,6 +3,7 @@
 __pycache__/
 *.py[cod]
 .pytest_cache/
+logs/
 
 # Frontend
 frontend/node_modules/

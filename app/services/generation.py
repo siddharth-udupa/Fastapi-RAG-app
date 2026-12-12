@@ -11,6 +11,7 @@ import logging
 from collections.abc import Callable, Iterator
 
 from app.core.config import settings
+from app.core.performance import measure, record_metrics
 from app.llm import GeneratedAnswer, choose_web_search, generate, stream
 from app.services.prompts import (
     WEB_SEARCH_UNVERIFIED_PROMPT,
@@ -32,28 +33,40 @@ def _prepare_answer_prompt(question: str, chunks: list[RetrievedChunk]) -> tuple
     instruction = system_prompt(has_context=bool(chunks))
     api_key = settings.TAVILY_API_KEY
     if not api_key:
+        record_metrics(web_search="disabled")
         return prompt, instruction
 
-    query = choose_web_search(prompt, web_search_decision_prompt())
+    with measure("web_search_decision"):
+        query = choose_web_search(prompt, web_search_decision_prompt())
     if query is None:
+        record_metrics(web_search="skipped")
         return prompt, instruction
 
+    record_metrics(web_search="requested")
     try:
-        results = search_web(query, api_key)
+        with measure("tavily_search") as search:
+            results = search_web(query, api_key)
+            search["results_returned"] = len(results)
     except WebSearchUnavailable as exc:
         logger.warning("%s", exc)
-        results = []
-
-    if not results:
+        record_metrics(web_search="unavailable")
         return prompt, f"{instruction}\n\n{WEB_SEARCH_UNVERIFIED_PROMPT}"
 
+    if not results:
+        record_metrics(web_search="empty")
+        return prompt, f"{instruction}\n\n{WEB_SEARCH_UNVERIFIED_PROMPT}"
+
+    record_metrics(web_search="used")
     return f"{prompt}\n\n{build_web_context(results)}", web_answer_prompt(bool(chunks))
 
 
 def generate_answer(question: str, chunks: list[RetrievedChunk]) -> GeneratedAnswer:
     """Resolve optional web context and return the complete answer."""
     prompt, instruction = _prepare_answer_prompt(question, chunks)
-    return generate(prompt=prompt, system_instruction=instruction)
+    with measure("answer_generation", prompt_chars=len(prompt) + len(instruction)):
+        result = generate(prompt=prompt, system_instruction=instruction)
+    record_metrics(answer_model=result.model, answer_chars=len(result.text))
+    return result
 
 
 def stream_answer(
@@ -68,4 +81,5 @@ def stream_answer(
     may be a fallback rather than `settings.LLM_MODEL`.
     """
     prompt, instruction = _prepare_answer_prompt(question, chunks)
-    yield from stream(prompt=prompt, system_instruction=instruction, on_model=on_model)
+    with measure("answer_generation", prompt_chars=len(prompt) + len(instruction)):
+        yield from stream(prompt=prompt, system_instruction=instruction, on_model=on_model)

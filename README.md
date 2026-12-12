@@ -246,6 +246,45 @@ without breaking clients.
 
 ---
 
+## Local performance log
+
+The backend writes one JSON Lines record per query, streamed query, or upload
+to `logs/performance.jsonl`. Each record includes a UTC timestamp, request ID,
+HTTP status, outcome, total server time, and a list of timed stages. The file
+rotates at 5 MiB and keeps three backups. Set `PERFORMANCE_LOG_PATH` for a
+different location or `PERFORMANCE_LOG_ENABLED=false` to disable it. If running
+multiple backend processes, give each process a separate path for rotation.
+
+```sh
+# Format the latest request for inspection.
+tail -n 1 logs/performance.jsonl | jq .
+
+# Compare the slowest stages across recent successful streams.
+tail -n 100 logs/performance.jsonl | jq -s '
+  map(select(.operation == "query_stream" and .outcome == "ok"))
+  | map(.stages[]) | group_by(.stage)
+  | map({stage: .[0].stage, runs: length,
+         mean_ms: (map(.duration_ms) | add / length),
+         max_ms: (map(.duration_ms) | max)})
+  | sort_by(.mean_ms) | reverse'
+```
+
+- **Retrieval and reranking** show embedding time, combined PostgreSQL
+  cosine/BM25 time, candidate counts, cold model loading, inference time, and
+  how many selected chunks were promoted from outside the original hybrid top
+  results. Score ranges and rank changes describe reranker behavior. Measuring
+  relevance requires labeled queries and expected results.
+- **Generation** shows Gemini attempts, retry waits, fallback models, token
+  counts when Gemini reports them, Tavily time and result counts, and
+  `first_text_ms` when the server prepares the first SSE text event. Stream
+  durations can include time spent sending to the client.
+- **Uploads** show file size and type, parsing and chunking time, embeddings,
+  and database writes. Parent stages include their child stages, so summing
+  every stage would double-count work.
+
+The performance file contains counts and timings. Prompts, document contents,
+filenames, metadata filter values, search terms, answers, and secrets are omitted.
+
 ## Setup
 
 Backend:

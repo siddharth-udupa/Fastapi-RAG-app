@@ -12,6 +12,7 @@ from app.api.messages import (
 )
 from app.api.sse import stream_events
 from app.core.db import get_db
+from app.core.performance import record_metrics
 from app.llm.errors import LLMUnavailableError
 from app.schemas.query import QueryRequest, QueryResponse, SourceChunk
 from app.services.rag import RagContext, RagPipeline
@@ -37,6 +38,7 @@ def _prepare_context(
             metadata_filters=request.metadata_filters.model_dump(exclude_none=True),
         )
     except Exception as exc:
+        record_metrics(error_type=type(exc).__name__)
         logger.exception("Context preparation failed")
         raise HTTPException(
             status_code=502,
@@ -64,12 +66,14 @@ def query_documents(
     try:
         result = rag.answer(context)
     except LLMUnavailableError as exc:
+        record_metrics(error_type=type(exc).__name__)
         logger.error("All LLM models failed: %s", exc)
         raise HTTPException(
             status_code=502,
             detail=LLM_UNAVAILABLE_MESSAGE,
         ) from exc
     except Exception as exc:
+        record_metrics(error_type=type(exc).__name__)
         logger.exception("LLM generation failed")
         raise HTTPException(
             status_code=502,

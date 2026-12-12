@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.api.performance import PerformanceMiddleware
 from app.api.router import router
 from app.core.config import settings
 
@@ -31,6 +32,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+if settings.PERFORMANCE_LOG_ENABLED:
+    app.add_middleware(PerformanceMiddleware, path=settings.PERFORMANCE_LOG_PATH)
 
 # API routes first...
 app.include_router(router, prefix="/api/v1")

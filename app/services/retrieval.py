@@ -1,4 +1,3 @@
-import logging
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -7,9 +6,8 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.performance import measure
 from app.llm.embeddings import embed_query
-
-logger = logging.getLogger(__name__)
 
 # BM25 treats each chunk as a document. Compute term frequency from the
 # matching chunks and inverse document frequency over the searchable corpus.
@@ -110,18 +108,21 @@ def retrieve_chunks(
     metadata_filters: dict[str, str | int] | None = None,
 ) -> list[RetrievedChunk]:
     """Fuse cosine and BM25 rankings, then filter before taking the top chunks."""
-    query_vector = embed_query(question)
+    with measure("query_embedding", model=settings.EMBEDDING_MODEL, input_chars=len(question)):
+        query_vector = embed_query(question)
 
-    rows = db.execute(
-        HYBRID_SEARCH,
-        {
-            "question": question,
-            "query_vector": str(query_vector),
-            "min_similarity": min_similarity,
-            "metadata_filters": metadata_filters or {},
-            "top_k": top_k,
-        },
-    ).fetchall()
+    with measure("hybrid_search") as search:
+        rows = db.execute(
+            HYBRID_SEARCH,
+            {
+                "question": question,
+                "query_vector": str(query_vector),
+                "min_similarity": min_similarity,
+                "metadata_filters": metadata_filters or {},
+                "top_k": top_k,
+            },
+        ).fetchall()
+        search["rows_returned"] = len(rows)
 
     chunks = [
         RetrievedChunk(
@@ -136,9 +137,4 @@ def retrieve_chunks(
         for row in rows
     ]
 
-    logger.info(
-        "retrieved %d chunk(s) (top_k=%d)",
-        len(chunks),
-        top_k,
-    )
     return chunks

@@ -14,6 +14,7 @@ from typing import TypeVar
 from google.genai import types
 
 from app.core.config import settings
+from app.core.performance import Metrics, elapsed_ms, measure
 from app.llm.client import get_llm_client
 from app.llm.errors import LLMUnavailableError
 from app.llm.policy import attempt_timeout, backoff, can_retry, describe
@@ -56,6 +57,21 @@ class GeneratedAnswer:
 @dataclass(frozen=True)
 class _SearchDecision:
     query: str | None
+
+
+def _record_usage(metrics: Metrics, response: types.GenerateContentResponse) -> None:
+    usage = response.usage_metadata
+    if usage is None:
+        return
+
+    counts = {
+        "prompt_tokens": usage.prompt_token_count,
+        "output_tokens": usage.candidates_token_count,
+        "thinking_tokens": usage.thoughts_token_count,
+        "cached_tokens": usage.cached_content_token_count,
+        "total_tokens": usage.total_token_count,
+    }
+    metrics.update({name: count for name, count in counts.items() if count is not None})
 
 
 def _generation_config(
@@ -102,6 +118,7 @@ def _complete(
     """Run one non-streaming generation with the configured retry and fallback policy."""
     chain = settings.llm_model_chain
     last_error: BaseException | None = None
+    purpose = "web_search_decision" if tool is not None else "answer"
 
     for index, model in enumerate(chain):
         # Budget for this model only. When it runs out we move on to the
@@ -111,16 +128,22 @@ def _complete(
 
         for attempt in range(1, settings.LLM_MAX_ATTEMPTS + 1):
             try:
-                response = get_llm_client().models.generate_content(
-                    model=model,
-                    contents=prompt,
-                    config=_generation_config(
-                        system_instruction,
-                        timeout_seconds=attempt_timeout(deadline),
-                        tool=tool,
-                    ),
-                )
-                result = read_response(response)
+                with measure(
+                    "gemini_attempt", purpose=purpose, model=model, model_index=index, attempt=attempt
+                ) as metrics:
+                    response = get_llm_client().models.generate_content(
+                        model=model,
+                        contents=prompt,
+                        config=_generation_config(
+                            system_instruction,
+                            timeout_seconds=attempt_timeout(deadline),
+                            tool=tool,
+                        ),
+                    )
+                    _record_usage(metrics, response)
+                    result = read_response(response)
+                    if result is None:
+                        metrics["outcome"] = "unusable"
             except Exception as exc:
                 last_error = exc
                 if not can_retry(exc, attempt, deadline):
@@ -130,7 +153,8 @@ def _complete(
                     model,
                     describe(exc),
                 )
-                time.sleep(backoff(attempt))
+                with measure("gemini_retry_wait", purpose=purpose, model=model):
+                    time.sleep(backoff(attempt))
                 continue
 
             if result is not None:
@@ -221,26 +245,34 @@ def stream(
             attempt += 1
             sent_any_token = False
             try:
-                response_stream = get_llm_client().models.generate_content_stream(
-                    model=model,
-                    contents=prompt,
-                    config=_generation_config(
-                        system_instruction,
-                        timeout_seconds=attempt_timeout(deadline),
-                    ),
-                )
+                with measure(
+                    "gemini_attempt", purpose="answer_stream", model=model,
+                    model_index=index, attempt=attempt,
+                ) as metrics:
+                    started = time.perf_counter()
+                    response_stream = get_llm_client().models.generate_content_stream(
+                        model=model,
+                        contents=prompt,
+                        config=_generation_config(
+                            system_instruction,
+                            timeout_seconds=attempt_timeout(deadline),
+                        ),
+                    )
 
-                for event in response_stream:
-                    # Some events carry no text (e.g. metadata). Skip those.
-                    if not event.text:
-                        continue
+                    for event in response_stream:
+                        _record_usage(metrics, event)
+                        text = event.text
+                        if not text:
+                            continue
 
-                    if not sent_any_token and on_model is not None:
-                        # Report the model as soon as it starts answering,
-                        # so the caller knows which one is on the wire.
-                        on_model(model)
-                    sent_any_token = True
-                    yield event.text
+                        if not sent_any_token:
+                            metrics["first_text_ms"] = elapsed_ms(started)
+                            if on_model is not None:
+                                on_model(model)
+                            sent_any_token = True
+                        yield text
+                    if not sent_any_token:
+                        metrics["outcome"] = "unusable"
             except Exception as exc:
                 last_error = exc
 
@@ -259,7 +291,8 @@ def stream(
                     model,
                     describe(exc),
                 )
-                time.sleep(backoff(attempt))
+                with measure("gemini_retry_wait", purpose="answer_stream", model=model):
+                    time.sleep(backoff(attempt))
                 continue
 
             if sent_any_token:

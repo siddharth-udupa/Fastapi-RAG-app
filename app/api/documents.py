@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db
+from app.core.performance import measure, record_metrics
 from app.schemas.document import DocumentUploadResponse
 from app.services.ingestion import ingest_document
 from app.services.parsing import SUPPORTED_EXTENSIONS, detect_file_type
@@ -30,7 +31,7 @@ def upload_document(
         raise HTTPException(status_code=400, detail="The uploaded file has no name.")
 
     try:
-        detect_file_type(file.filename)
+        file_type = detect_file_type(file.filename)
     except ValueError as exc:
         raise HTTPException(
             status_code=400,
@@ -40,7 +41,9 @@ def upload_document(
     # This endpoint is sync (`def`), so we cannot `await file.read()`.
     # `file.file` is the underlying SpooledTemporaryFile and supports a
     # normal blocking .read(). FastAPI runs this in a worker thread.
-    file_bytes = file.file.read()
+    with measure("upload_read"):
+        file_bytes = file.file.read()
+    record_metrics(file_type=file_type, file_bytes=len(file_bytes))
     if not file_bytes:
         raise HTTPException(status_code=400, detail="The uploaded file is empty.")
 

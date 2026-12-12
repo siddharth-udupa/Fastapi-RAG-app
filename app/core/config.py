@@ -20,6 +20,9 @@ class Settings(BaseSettings):
 
     AUTH_COOKIE_SECURE: bool = True
 
+    PERFORMANCE_LOG_ENABLED: bool = True
+    PERFORMANCE_LOG_PATH: str = "logs/performance.jsonl"
+
     # --- Ingestion (how we split documents) -----------------------------
     CHUNK_SIZE: int = 1000
     CHUNK_OVERLAP: int = 200

@@ -5,6 +5,7 @@ from typing import Protocol
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.performance import measure, record_metrics
 from app.services.generation import generate_answer, stream_answer
 from app.services.reranking import rerank_chunks
 from app.services.retrieval import RetrievedChunk, retrieve_chunks
@@ -89,16 +90,35 @@ class RagPipeline:
         """Retrieve filtered candidates and select the highest-scoring chunks."""
         # Existing injected retrievers can still handle unfiltered requests.
         filters = {"metadata_filters": metadata_filters} if metadata_filters else {}
-        candidates = self._retriever(
-            question=question,
-            db=db,
-            top_k=RETRIEVAL_CANDIDATES,
-            min_similarity=self._min_similarity,
-            **filters,
+        with measure(
+            "retrieval",
+            candidate_limit=RETRIEVAL_CANDIDATES,
+            metadata_filter_count=len(metadata_filters or {}),
+        ) as retrieval:
+            candidates = self._retriever(
+                question=question,
+                db=db,
+                top_k=RETRIEVAL_CANDIDATES,
+                min_similarity=self._min_similarity,
+                **filters,
+            )
+            retrieval["candidates_returned"] = len(candidates)
+
+        with measure("reranking", candidates_in=len(candidates)) as reranking:
+            ranked_chunks = self._reranker(question, candidates)
+            context_limit = min(top_k, MAX_CONTEXT_CHUNKS)
+            selected = ranked_chunks[:context_limit]
+            hybrid_top_ids = {chunk.chunk_id for chunk in candidates[:context_limit]}
+            reranking["selected_outside_hybrid_top_k"] = sum(
+                chunk.chunk_id not in hybrid_top_ids for chunk in selected
+            )
+
+        record_metrics(
+            context_chunks=len(selected),
+            context_documents=len({chunk.document_id for chunk in selected}),
+            context_chars=sum(len(chunk.content) for chunk in selected),
         )
-        ranked_chunks = self._reranker(question, candidates)
-        context_limit = min(top_k, MAX_CONTEXT_CHUNKS)
-        return RagContext(question=question, chunks=ranked_chunks[:context_limit])
+        return RagContext(question=question, chunks=selected)
 
     def answer(self, context: RagContext) -> RagAnswer:
         """Stage 2: context -> prompt -> full LLM answer."""

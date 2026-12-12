@@ -2,6 +2,8 @@ from typing import TypedDict
 
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
+from app.core.performance import measure, record_metrics
 from app.llm.embeddings import embed_documents
 from app.models.document import Document, DocumentChunk
 from app.services.chunking import chunk_document
@@ -30,40 +32,54 @@ def ingest_document(filename: str, file_bytes: bytes, db: Session) -> IngestionR
     call leaves the database untouched. The commit is wrapped in a
     try/except so a failed insert rolls back cleanly.
     """
-    parsed = parse_document(filename, file_bytes)
+    with measure("document_parsing") as parsing:
+        parsed = parse_document(filename, file_bytes)
+        parsing["sections"] = len(parsed.sections)
 
-    chunks = chunk_document(parsed, filename=filename)
-    if not chunks:
-        raise ValueError("The document produced no text chunks.")
+    with measure("document_chunking") as chunking:
+        chunks = chunk_document(parsed, filename=filename)
+        chunking["chunks"] = len(chunks)
+        if not chunks:
+            raise ValueError("The document produced no text chunks.")
 
     # Metadata is on every Chunk before this point; only the text is embedded.
-    embeddings = embed_documents([chunk.content for chunk in chunks])
+    with measure(
+        "document_embedding",
+        model=settings.EMBEDDING_MODEL,
+        input_chunks=len(chunks),
+        input_chars=sum(len(chunk.content) for chunk in chunks),
+    ) as embedding_stage:
+        embeddings = embed_documents([chunk.content for chunk in chunks])
+        embedding_stage["vectors_returned"] = len(embeddings)
 
-    try:
-        document = Document(filename=filename)
-        db.add(document)
-        # flush() sends the INSERT and gives us document.id, without
-        # committing yet. We need that id for the chunks' foreign key.
-        db.flush()
+    with measure("document_storage"):
+        try:
+            document = Document(filename=filename)
+            db.add(document)
+            # flush() sends the INSERT and gives us document.id, without
+            # committing yet. We need that id for the chunks' foreign key.
+            db.flush()
 
-        chunk_rows = [
-            DocumentChunk(
-                document_id=document.id,
-                content=chunk.content,
-                chunk_index=chunk.metadata["chunk_index"],
-                chunk_metadata=chunk.metadata,
-                embedding=embedding,
-            )
-            for chunk, embedding in zip(chunks, embeddings)
-        ]
-        db.add_all(chunk_rows)
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise
+            chunk_rows = [
+                DocumentChunk(
+                    document_id=document.id,
+                    content=chunk.content,
+                    chunk_index=chunk.metadata["chunk_index"],
+                    chunk_metadata=chunk.metadata,
+                    embedding=embedding,
+                )
+                for chunk, embedding in zip(chunks, embeddings)
+            ]
+            db.add_all(chunk_rows)
+            db.commit()
+            document_id = str(document.id)
+        except Exception:
+            db.rollback()
+            raise
 
+    record_metrics(chunks_stored=len(chunk_rows))
     return {
-        "document_id": str(document.id),
+        "document_id": document_id,
         "filename": filename,
         "chunks_created": len(chunk_rows),
     }
